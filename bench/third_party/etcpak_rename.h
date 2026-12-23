@@ -1,0 +1,12 @@
+// Force-included into etcpak's sources and its adapter. etcpak bundles its own copy of bc7enc, whose global names are
+// the same as bc7enc_rdo's bc7enc (also linked into slopbench). These macros give etcpak's copy its own names.
+#pragma once
+#define bc7enc_compress_block_params etcpak_bc7enc_compress_block_params
+#define bc7enc_compress_block_params_init etcpak_bc7enc_compress_block_params_init
+#define bc7enc_compress_block_params_init_linear_weights etcpak_bc7enc_compress_block_params_init_linear_weights
+#define bc7enc_compress_block_params_init_perceptual_weights etcpak_bc7enc_compress_block_params_init_perceptual_weights
+#define bc7enc_compress_block_init etcpak_bc7enc_compress_block_init
+#define bc7enc_compress_block etcpak_bc7enc_compress_block
+#define bc7_optimization_results etcpak_bc7_optimization_results
+#define encode_bc7_block etcpak_encode_bc7_block
+#define color_rgba etcpak_color_rgba

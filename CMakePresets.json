@@ -1,0 +1,222 @@
+{
+    "version": 3,
+    "cmakeMinimumRequired": {
+        "major": 3,
+        "minor": 21,
+        "patch": 0
+    },
+    "configurePresets": [
+        {
+            "name": "defaults",
+            "hidden": true,
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "generator": "Ninja Multi-Config",
+            "cacheVariables": {
+                "CPM_SOURCE_CACHE": "${sourceDir}/.cache/CPM"
+            }
+        },
+        {
+            "name": "defaults-windows",
+            "hidden": true,
+            "inherits": [
+                "defaults"
+            ],
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Windows"
+            }
+        },
+        {
+            "name": "defaults-linux",
+            "hidden": true,
+            "inherits": [
+                "defaults"
+            ],
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            }
+        },
+        {
+            "name": "clang-x86_64-windows-msvc",
+            "displayName": "Clang x86_64 Windows (MSVC ABI)",
+            "inherits": [
+                "defaults-windows"
+            ],
+            "toolchainFile": "${sourceDir}/cmake/toolchains/clang-x86_64-windows-msvc.cmake"
+        },
+        {
+            "name": "clang-cxx26-x86_64-windows-msvc",
+            "displayName": "Clang C++26 fork x86_64 Windows (MSVC ABI, libc++)",
+            "inherits": [
+                "defaults-windows"
+            ],
+            "toolchainFile": "${sourceDir}/cmake/toolchains/clang-cxx26-x86_64-windows-msvc.cmake"
+        },
+        {
+            "name": "cl-x86_64-windows-msvc",
+            "displayName": "CL.exe x86_64 Windows (MSVC ABI)",
+            "inherits": [
+                "defaults-windows"
+            ],
+            "toolchainFile": "${sourceDir}/cmake/toolchains/cl-x86_64-windows-msvc.cmake"
+        },
+        {
+            "name": "gcc-x86_64-linux-gnu",
+            "displayName": "G++ x86_64 Linux (GNU ABI)",
+            "inherits": [
+                "defaults-linux"
+            ],
+            "toolchainFile": "${sourceDir}/cmake/toolchains/gcc-x86_64-linux-gnu.cmake"
+        },
+        {
+            "name": "clang-x86_64-linux-gnu",
+            "displayName": "Clang x86_64 Linux (GNU ABI)",
+            "inherits": [
+                "defaults-linux"
+            ],
+            "toolchainFile": "${sourceDir}/cmake/toolchains/clang-x86_64-linux-gnu.cmake"
+        }
+    ],
+    "buildPresets": [
+        {
+            "name": "clang-x86_64-windows-msvc-debug",
+            "displayName": "Clang x86_64 Windows (MSVC ABI) Debug",
+            "configurePreset": "clang-x86_64-windows-msvc",
+            "configuration": "Debug"
+        },
+        {
+            "name": "clang-x86_64-windows-msvc-relwithdebinfo",
+            "displayName": "Clang x86_64 Windows (MSVC ABI) RelWithDebInfo",
+            "configurePreset": "clang-x86_64-windows-msvc",
+            "configuration": "RelWithDebInfo"
+        },
+        {
+            "name": "clang-x86_64-windows-msvc-release",
+            "displayName": "Clang x86_64 Windows (MSVC ABI) Release",
+            "configurePreset": "clang-x86_64-windows-msvc",
+            "configuration": "Release"
+        },
+        {
+            "name": "clang-cxx26-x86_64-windows-msvc-debug",
+            "displayName": "Clang C++26 fork x86_64 Windows (MSVC ABI) Debug",
+            "configurePreset": "clang-cxx26-x86_64-windows-msvc",
+            "configuration": "Debug"
+        },
+        {
+            "name": "clang-cxx26-x86_64-windows-msvc-relwithdebinfo",
+            "displayName": "Clang C++26 fork x86_64 Windows (MSVC ABI) RelWithDebInfo",
+            "configurePreset": "clang-cxx26-x86_64-windows-msvc",
+            "configuration": "RelWithDebInfo"
+        },
+        {
+            "name": "clang-cxx26-x86_64-windows-msvc-release",
+            "displayName": "Clang C++26 fork x86_64 Windows (MSVC ABI) Release",
+            "configurePreset": "clang-cxx26-x86_64-windows-msvc",
+            "configuration": "Release"
+        },
+        {
+            "name": "cl-x86_64-windows-msvc-debug",
+            "displayName": "CL.exe x86_64 Windows (MSVC ABI) Debug",
+            "configurePreset": "cl-x86_64-windows-msvc",
+            "configuration": "Debug"
+        },
+        {
+            "name": "cl-x86_64-windows-msvc-relwithdebinfo",
+            "displayName": "CL.exe x86_64 Windows (MSVC ABI) RelWithDebInfo",
+            "configurePreset": "cl-x86_64-windows-msvc",
+            "configuration": "RelWithDebInfo"
+        },
+        {
+            "name": "cl-x86_64-windows-msvc-release",
+            "displayName": "CL.exe x86_64 Windows (MSVC ABI) Release",
+            "configurePreset": "cl-x86_64-windows-msvc",
+            "configuration": "Release"
+        },
+        {
+            "name": "gcc-x86_64-linux-gnu-debug",
+            "displayName": "G++ x86_64 Linux (GNU ABI) Debug",
+            "configurePreset": "gcc-x86_64-linux-gnu",
+            "configuration": "Debug"
+        },
+        {
+            "name": "gcc-x86_64-linux-gnu-relwithdebinfo",
+            "displayName": "G++ x86_64 Linux (GNU ABI) RelWithDebInfo",
+            "configurePreset": "gcc-x86_64-linux-gnu",
+            "configuration": "RelWithDebInfo"
+        },
+        {
+            "name": "gcc-x86_64-linux-gnu-release",
+            "displayName": "G++ x86_64 Linux (GNU ABI) Release",
+            "configurePreset": "gcc-x86_64-linux-gnu",
+            "configuration": "Release"
+        },
+        {
+            "name": "clang-x86_64-linux-gnu-debug",
+            "displayName": "Clang x86_64 Linux (GNU ABI) Debug",
+            "configurePreset": "clang-x86_64-linux-gnu",
+            "configuration": "Debug"
+        },
+        {
+            "name": "clang-x86_64-linux-gnu-relwithdebinfo",
+            "displayName": "Clang x86_64 Linux (GNU ABI) RelWithDebInfo",
+            "configurePreset": "clang-x86_64-linux-gnu",
+            "configuration": "RelWithDebInfo"
+        },
+        {
+            "name": "clang-x86_64-linux-gnu-release",
+            "displayName": "Clang x86_64 Linux (GNU ABI) Release",
+            "configurePreset": "clang-x86_64-linux-gnu",
+            "configuration": "Release"
+        }
+    ],
+    "testPresets": [
+        {
+            "name": "clang-x86_64-windows-msvc-release",
+            "displayName": "clang-x86_64-windows-msvc Release tests",
+            "configurePreset": "clang-x86_64-windows-msvc",
+            "configuration": "Release",
+            "output": {
+                "outputOnFailure": true
+            }
+        },
+        {
+            "name": "clang-cxx26-x86_64-windows-msvc-release",
+            "displayName": "clang-cxx26-x86_64-windows-msvc Release tests",
+            "configurePreset": "clang-cxx26-x86_64-windows-msvc",
+            "configuration": "Release",
+            "output": {
+                "outputOnFailure": true
+            }
+        },
+        {
+            "name": "cl-x86_64-windows-msvc-release",
+            "displayName": "cl-x86_64-windows-msvc Release tests",
+            "configurePreset": "cl-x86_64-windows-msvc",
+            "configuration": "Release",
+            "output": {
+                "outputOnFailure": true
+            }
+        },
+        {
+            "name": "gcc-x86_64-linux-gnu-release",
+            "displayName": "gcc-x86_64-linux-gnu Release tests",
+            "configurePreset": "gcc-x86_64-linux-gnu",
+            "configuration": "Release",
+            "output": {
+                "outputOnFailure": true
+            }
+        },
+        {
+            "name": "clang-x86_64-linux-gnu-release",
+            "displayName": "clang-x86_64-linux-gnu Release tests",
+            "configurePreset": "clang-x86_64-linux-gnu",
+            "configuration": "Release",
+            "output": {
+                "outputOnFailure": true
+            }
+        }
+    ]
+}

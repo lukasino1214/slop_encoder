@@ -1,0 +1,852 @@
+{
+  "description": "Test images for slopbench. tools/fetch_assets.py builds assets/<category>/ from this list. 'url' and 'polyhaven' entries are downloaded; 'local' entries are copied from paths relative to --local-root (default: the folder that holds this project, i.e. the Desktop). A file name ending in @r/@g/@b/@a selects that channel of a packed texture for BC4. Entries tagged 'quick' make a small corpus for fast iterations (tools/fetch_assets.py --tags quick --assets assets_quick).",
+  "version": 1,
+  "entries": [
+    {
+      "id": "kodim01",
+      "category": "photo",
+      "url": "https://r0k.us/graphics/kodak/kodak/kodim01.png",
+      "license": "Kodak Lossless True Color Image Suite (released by Eastman Kodak for unrestricted use)"
+    },
+    {
+      "id": "kodim02",
+      "category": "photo",
+      "url": "https://r0k.us/graphics/kodak/kodak/kodim02.png",
+      "license": "Kodak Lossless True Color Image Suite (released by Eastman Kodak for unrestricted use)"
+    },
+    {
+      "id": "kodim03",
+      "category": "photo",
+      "url": "https://r0k.us/graphics/kodak/kodak/kodim03.png",
+      "license": "Kodak Lossless True Color Image Suite (released by Eastman Kodak for unrestricted use)",
+      "tags": [
+        "quick"
+      ]
+    },
+    {
+      "id": "kodim04",
+      "category": "photo",
+      "url": "https://r0k.us/graphics/kodak/kodak/kodim04.png",
+      "license": "Kodak Lossless True Color Image Suite (released by Eastman Kodak for unrestricted use)"
+    },
+    {
+      "id": "kodim05",
+      "category": "photo",
+      "url": "https://r0k.us/graphics/kodak/kodak/kodim05.png",
+      "license": "Kodak Lossless True Color Image Suite (released by Eastman Kodak for unrestricted use)",
+      "tags": [
+        "quick"
+      ]
+    },
+    {
+      "id": "kodim06",
+      "category": "photo",
+      "url": "https://r0k.us/graphics/kodak/kodak/kodim06.png",
+      "license": "Kodak Lossless True Color Image Suite (released by Eastman Kodak for unrestricted use)"
+    },
+    {
+      "id": "kodim07",
+      "category": "photo",
+      "url": "https://r0k.us/graphics/kodak/kodak/kodim07.png",
+      "license": "Kodak Lossless True Color Image Suite (released by Eastman Kodak for unrestricted use)"
+    },
+    {
+      "id": "kodim08",
+      "category": "photo",
+      "url": "https://r0k.us/graphics/kodak/kodak/kodim08.png",
+      "license": "Kodak Lossless True Color Image Suite (released by Eastman Kodak for unrestricted use)"
+    },
+    {
+      "id": "kodim09",
+      "category": "photo",
+      "url": "https://r0k.us/graphics/kodak/kodak/kodim09.png",
+      "license": "Kodak Lossless True Color Image Suite (released by Eastman Kodak for unrestricted use)"
+    },
+    {
+      "id": "kodim10",
+      "category": "photo",
+      "url": "https://r0k.us/graphics/kodak/kodak/kodim10.png",
+      "license": "Kodak Lossless True Color Image Suite (released by Eastman Kodak for unrestricted use)"
+    },
+    {
+      "id": "kodim11",
+      "category": "photo",
+      "url": "https://r0k.us/graphics/kodak/kodak/kodim11.png",
+      "license": "Kodak Lossless True Color Image Suite (released by Eastman Kodak for unrestricted use)"
+    },
+    {
+      "id": "kodim12",
+      "category": "photo",
+      "url": "https://r0k.us/graphics/kodak/kodak/kodim12.png",
+      "license": "Kodak Lossless True Color Image Suite (released by Eastman Kodak for unrestricted use)"
+    },
+    {
+      "id": "kodim13",
+      "category": "photo",
+      "url": "https://r0k.us/graphics/kodak/kodak/kodim13.png",
+      "license": "Kodak Lossless True Color Image Suite (released by Eastman Kodak for unrestricted use)",
+      "tags": [
+        "quick"
+      ]
+    },
+    {
+      "id": "kodim14",
+      "category": "photo",
+      "url": "https://r0k.us/graphics/kodak/kodak/kodim14.png",
+      "license": "Kodak Lossless True Color Image Suite (released by Eastman Kodak for unrestricted use)"
+    },
+    {
+      "id": "kodim15",
+      "category": "photo",
+      "url": "https://r0k.us/graphics/kodak/kodak/kodim15.png",
+      "license": "Kodak Lossless True Color Image Suite (released by Eastman Kodak for unrestricted use)"
+    },
+    {
+      "id": "kodim16",
+      "category": "photo",
+      "url": "https://r0k.us/graphics/kodak/kodak/kodim16.png",
+      "license": "Kodak Lossless True Color Image Suite (released by Eastman Kodak for unrestricted use)"
+    },
+    {
+      "id": "kodim17",
+      "category": "photo",
+      "url": "https://r0k.us/graphics/kodak/kodak/kodim17.png",
+      "license": "Kodak Lossless True Color Image Suite (released by Eastman Kodak for unrestricted use)"
+    },
+    {
+      "id": "kodim18",
+      "category": "photo",
+      "url": "https://r0k.us/graphics/kodak/kodak/kodim18.png",
+      "license": "Kodak Lossless True Color Image Suite (released by Eastman Kodak for unrestricted use)"
+    },
+    {
+      "id": "kodim19",
+      "category": "photo",
+      "url": "https://r0k.us/graphics/kodak/kodak/kodim19.png",
+      "license": "Kodak Lossless True Color Image Suite (released by Eastman Kodak for unrestricted use)"
+    },
+    {
+      "id": "kodim20",
+      "category": "photo",
+      "url": "https://r0k.us/graphics/kodak/kodak/kodim20.png",
+      "license": "Kodak Lossless True Color Image Suite (released by Eastman Kodak for unrestricted use)"
+    },
+    {
+      "id": "kodim21",
+      "category": "photo",
+      "url": "https://r0k.us/graphics/kodak/kodak/kodim21.png",
+      "license": "Kodak Lossless True Color Image Suite (released by Eastman Kodak for unrestricted use)"
+    },
+    {
+      "id": "kodim22",
+      "category": "photo",
+      "url": "https://r0k.us/graphics/kodak/kodak/kodim22.png",
+      "license": "Kodak Lossless True Color Image Suite (released by Eastman Kodak for unrestricted use)"
+    },
+    {
+      "id": "kodim23",
+      "category": "photo",
+      "url": "https://r0k.us/graphics/kodak/kodak/kodim23.png",
+      "license": "Kodak Lossless True Color Image Suite (released by Eastman Kodak for unrestricted use)",
+      "tags": [
+        "quick"
+      ]
+    },
+    {
+      "id": "kodim24",
+      "category": "photo",
+      "url": "https://r0k.us/graphics/kodak/kodak/kodim24.png",
+      "license": "Kodak Lossless True Color Image Suite (released by Eastman Kodak for unrestricted use)"
+    },
+    {
+      "id": "brick_wall_001_diff",
+      "category": "albedo",
+      "polyhaven": {
+        "asset": "brick_wall_001",
+        "map": "Diffuse",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)",
+      "tags": [
+        "quick"
+      ]
+    },
+    {
+      "id": "brick_wall_001_nor_dx",
+      "category": "normal",
+      "polyhaven": {
+        "asset": "brick_wall_001",
+        "map": "nor_dx",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)"
+    },
+    {
+      "id": "brick_wall_001_arm",
+      "category": "orm",
+      "polyhaven": {
+        "asset": "brick_wall_001",
+        "map": "arm",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)",
+      "tags": [
+        "quick"
+      ]
+    },
+    {
+      "id": "brick_wall_001_rough",
+      "category": "mask",
+      "polyhaven": {
+        "asset": "brick_wall_001",
+        "map": "Rough",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)",
+      "tags": [
+        "quick"
+      ]
+    },
+    {
+      "id": "rock_wall_08_diff",
+      "category": "albedo",
+      "polyhaven": {
+        "asset": "rock_wall_08",
+        "map": "Diffuse",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)"
+    },
+    {
+      "id": "rock_wall_08_nor_dx",
+      "category": "normal",
+      "polyhaven": {
+        "asset": "rock_wall_08",
+        "map": "nor_dx",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)"
+    },
+    {
+      "id": "rock_wall_08_arm",
+      "category": "orm",
+      "polyhaven": {
+        "asset": "rock_wall_08",
+        "map": "arm",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)"
+    },
+    {
+      "id": "rock_wall_08_rough",
+      "category": "mask",
+      "polyhaven": {
+        "asset": "rock_wall_08",
+        "map": "Rough",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)"
+    },
+    {
+      "id": "wood_table_001_diff",
+      "category": "albedo",
+      "polyhaven": {
+        "asset": "wood_table_001",
+        "map": "Diffuse",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)"
+    },
+    {
+      "id": "wood_table_001_nor_dx",
+      "category": "normal",
+      "polyhaven": {
+        "asset": "wood_table_001",
+        "map": "nor_dx",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)"
+    },
+    {
+      "id": "wood_table_001_arm",
+      "category": "orm",
+      "polyhaven": {
+        "asset": "wood_table_001",
+        "map": "arm",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)"
+    },
+    {
+      "id": "wood_table_001_rough",
+      "category": "mask",
+      "polyhaven": {
+        "asset": "wood_table_001",
+        "map": "Rough",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)"
+    },
+    {
+      "id": "metal_plate_diff",
+      "category": "albedo",
+      "polyhaven": {
+        "asset": "metal_plate",
+        "map": "Diffuse",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)"
+    },
+    {
+      "id": "metal_plate_nor_dx",
+      "category": "normal",
+      "polyhaven": {
+        "asset": "metal_plate",
+        "map": "nor_dx",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)"
+    },
+    {
+      "id": "metal_plate_arm",
+      "category": "orm",
+      "polyhaven": {
+        "asset": "metal_plate",
+        "map": "arm",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)"
+    },
+    {
+      "id": "metal_plate_rough",
+      "category": "mask",
+      "polyhaven": {
+        "asset": "metal_plate",
+        "map": "Rough",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)"
+    },
+    {
+      "id": "denim_fabric_diff",
+      "category": "albedo",
+      "polyhaven": {
+        "asset": "denim_fabric",
+        "map": "Diffuse",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)"
+    },
+    {
+      "id": "denim_fabric_nor_dx",
+      "category": "normal",
+      "polyhaven": {
+        "asset": "denim_fabric",
+        "map": "nor_dx",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)"
+    },
+    {
+      "id": "denim_fabric_arm",
+      "category": "orm",
+      "polyhaven": {
+        "asset": "denim_fabric",
+        "map": "arm",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)"
+    },
+    {
+      "id": "denim_fabric_rough",
+      "category": "mask",
+      "polyhaven": {
+        "asset": "denim_fabric",
+        "map": "Rough",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)"
+    },
+    {
+      "id": "forrest_ground_01_diff",
+      "category": "albedo",
+      "polyhaven": {
+        "asset": "forrest_ground_01",
+        "map": "Diffuse",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)"
+    },
+    {
+      "id": "forrest_ground_01_nor_dx",
+      "category": "normal",
+      "polyhaven": {
+        "asset": "forrest_ground_01",
+        "map": "nor_dx",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)"
+    },
+    {
+      "id": "forrest_ground_01_arm",
+      "category": "orm",
+      "polyhaven": {
+        "asset": "forrest_ground_01",
+        "map": "arm",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)"
+    },
+    {
+      "id": "forrest_ground_01_rough",
+      "category": "mask",
+      "polyhaven": {
+        "asset": "forrest_ground_01",
+        "map": "Rough",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)"
+    },
+    {
+      "id": "brick_wall_001_ao",
+      "category": "mask",
+      "polyhaven": {
+        "asset": "brick_wall_001",
+        "map": "AO",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)",
+      "tags": [
+        "quick"
+      ]
+    },
+    {
+      "id": "forrest_ground_01_ao",
+      "category": "mask",
+      "polyhaven": {
+        "asset": "forrest_ground_01",
+        "map": "AO",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)"
+    },
+    {
+      "id": "grass_medium_02_diff",
+      "category": "albedo_alpha",
+      "polyhaven": {
+        "asset": "grass_medium_02",
+        "map": "Diffuse",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)"
+    },
+    {
+      "id": "jacaranda_tree_leaves_diff",
+      "category": "albedo_alpha",
+      "polyhaven": {
+        "asset": "jacaranda_tree",
+        "map": "leaves_diff",
+        "res": "2k",
+        "format": "png"
+      },
+      "license": "CC0-1.0 (Poly Haven)"
+    },
+    {
+      "id": "kloofendal_48d_partly_cloudy_puresky",
+      "category": "hdr",
+      "polyhaven": {
+        "asset": "kloofendal_48d_partly_cloudy_puresky",
+        "map": "hdri",
+        "res": "2k",
+        "format": "exr"
+      },
+      "license": "CC0-1.0 (Poly Haven)"
+    },
+    {
+      "id": "studio_small_09",
+      "category": "hdr",
+      "polyhaven": {
+        "asset": "studio_small_09",
+        "map": "hdri",
+        "res": "2k",
+        "format": "exr"
+      },
+      "license": "CC0-1.0 (Poly Haven)"
+    },
+    {
+      "id": "venice_sunset",
+      "category": "hdr",
+      "polyhaven": {
+        "asset": "venice_sunset",
+        "map": "hdri",
+        "res": "2k",
+        "format": "exr"
+      },
+      "license": "CC0-1.0 (Poly Haven)",
+      "tags": [
+        "quick"
+      ]
+    },
+    {
+      "id": "lebombo",
+      "category": "hdr",
+      "polyhaven": {
+        "asset": "lebombo",
+        "map": "hdri",
+        "res": "2k",
+        "format": "exr"
+      },
+      "license": "CC0-1.0 (Poly Haven)",
+      "tags": [
+        "quick"
+      ]
+    },
+    {
+      "id": "moonless_golf",
+      "category": "hdr",
+      "polyhaven": {
+        "asset": "moonless_golf",
+        "map": "hdri",
+        "res": "2k",
+        "format": "exr"
+      },
+      "license": "CC0-1.0 (Poly Haven)"
+    },
+    {
+      "id": "flighthelmet_leatherpartsmat_basecolor",
+      "category": "albedo",
+      "local": "glTF-Sample-Assets/Models/FlightHelmet/glTF/FlightHelmet_Materials_LeatherPartsMat_BaseColor.png",
+      "license": "CC0-1.0 (Khronos glTF-Sample-Assets)"
+    },
+    {
+      "id": "flighthelmet_rubberwoodmat_basecolor",
+      "category": "albedo",
+      "local": "glTF-Sample-Assets/Models/FlightHelmet/glTF/FlightHelmet_Materials_RubberWoodMat_BaseColor.png",
+      "license": "CC0-1.0 (Khronos glTF-Sample-Assets)"
+    },
+    {
+      "id": "flighthelmet_metalpartsmat_basecolor",
+      "category": "albedo",
+      "local": "glTF-Sample-Assets/Models/FlightHelmet/glTF/FlightHelmet_Materials_MetalPartsMat_BaseColor.png",
+      "license": "CC0-1.0 (Khronos glTF-Sample-Assets)"
+    },
+    {
+      "id": "flighthelmet_leatherpartsmat_normal",
+      "category": "normal",
+      "local": "glTF-Sample-Assets/Models/FlightHelmet/glTF/FlightHelmet_Materials_LeatherPartsMat_Normal.png",
+      "license": "CC0-1.0 (Khronos glTF-Sample-Assets)"
+    },
+    {
+      "id": "flighthelmet_metalpartsmat_normal",
+      "category": "normal",
+      "local": "glTF-Sample-Assets/Models/FlightHelmet/glTF/FlightHelmet_Materials_MetalPartsMat_Normal.png",
+      "license": "CC0-1.0 (Khronos glTF-Sample-Assets)"
+    },
+    {
+      "id": "flighthelmet_leatherpartsmat_orm",
+      "category": "orm",
+      "local": "glTF-Sample-Assets/Models/FlightHelmet/glTF/FlightHelmet_Materials_LeatherPartsMat_OcclusionRoughMetal.png",
+      "license": "CC0-1.0 (Khronos glTF-Sample-Assets)"
+    },
+    {
+      "id": "flighthelmet_leatherpartsmat_orm@r",
+      "category": "mask",
+      "local": "glTF-Sample-Assets/Models/FlightHelmet/glTF/FlightHelmet_Materials_LeatherPartsMat_OcclusionRoughMetal.png",
+      "license": "CC0-1.0 (Khronos glTF-Sample-Assets)"
+    },
+    {
+      "id": "flighthelmet_lensesmat_basecolor",
+      "category": "albedo_alpha",
+      "local": "glTF-Sample-Assets/Models/FlightHelmet/glTF/FlightHelmet_Materials_LensesMat_BaseColor.png",
+      "license": "CC0-1.0 (Khronos glTF-Sample-Assets)",
+      "tags": [
+        "quick"
+      ]
+    },
+    {
+      "id": "corset_basecolor",
+      "category": "albedo",
+      "local": "glTF-Sample-Assets/Models/Corset/glTF/Corset_baseColor.png",
+      "license": "CC0-1.0 (Khronos glTF-Sample-Assets)"
+    },
+    {
+      "id": "corset_normal",
+      "category": "normal",
+      "local": "glTF-Sample-Assets/Models/Corset/glTF/Corset_normal.png",
+      "license": "CC0-1.0 (Khronos glTF-Sample-Assets)"
+    },
+    {
+      "id": "corset_orm",
+      "category": "orm",
+      "local": "glTF-Sample-Assets/Models/Corset/glTF/Corset_occlusionRoughnessMetallic.png",
+      "license": "CC0-1.0 (Khronos glTF-Sample-Assets)"
+    },
+    {
+      "id": "corset_orm@g",
+      "category": "mask",
+      "local": "glTF-Sample-Assets/Models/Corset/glTF/Corset_occlusionRoughnessMetallic.png",
+      "license": "CC0-1.0 (Khronos glTF-Sample-Assets)"
+    },
+    {
+      "id": "boombox_basecolor",
+      "category": "albedo",
+      "local": "glTF-Sample-Assets/Models/BoomBox/glTF/BoomBox_baseColor.png",
+      "license": "CC0-1.0 (Khronos glTF-Sample-Assets)"
+    },
+    {
+      "id": "boombox_normal",
+      "category": "normal",
+      "local": "glTF-Sample-Assets/Models/BoomBox/glTF/BoomBox_normal.png",
+      "license": "CC0-1.0 (Khronos glTF-Sample-Assets)"
+    },
+    {
+      "id": "boombox_orm",
+      "category": "orm",
+      "local": "glTF-Sample-Assets/Models/BoomBox/glTF/BoomBox_occlusionRoughnessMetallic.png",
+      "license": "CC0-1.0 (Khronos glTF-Sample-Assets)"
+    },
+    {
+      "id": "boombox_orm@g",
+      "category": "mask",
+      "local": "glTF-Sample-Assets/Models/BoomBox/glTF/BoomBox_occlusionRoughnessMetallic.png",
+      "license": "CC0-1.0 (Khronos glTF-Sample-Assets)"
+    },
+    {
+      "id": "boombox_orm@b",
+      "category": "mask",
+      "local": "glTF-Sample-Assets/Models/BoomBox/glTF/BoomBox_occlusionRoughnessMetallic.png",
+      "license": "CC0-1.0 (Khronos glTF-Sample-Assets)"
+    },
+    {
+      "id": "barramundifish_basecolor",
+      "category": "albedo_alpha",
+      "local": "glTF-Sample-Assets/Models/BarramundiFish/glTF/BarramundiFish_baseColor.png",
+      "license": "CC0-1.0 (Khronos glTF-Sample-Assets)"
+    },
+    {
+      "id": "barramundifish_orm",
+      "category": "orm",
+      "local": "glTF-Sample-Assets/Models/BarramundiFish/glTF/BarramundiFish_occlusionRoughnessMetallic.png",
+      "license": "CC0-1.0 (Khronos glTF-Sample-Assets)"
+    },
+    {
+      "id": "antiquecamera_camera_basecolor",
+      "category": "albedo",
+      "local": "glTF-Sample-Assets/Models/AntiqueCamera/glTF/camera_camera_BaseColor.png",
+      "license": "CC0-1.0 (Khronos glTF-Sample-Assets)",
+      "tags": [
+        "quick"
+      ]
+    },
+    {
+      "id": "antiquecamera_camera_normal",
+      "category": "normal",
+      "local": "glTF-Sample-Assets/Models/AntiqueCamera/glTF/camera_camera_Normal.png",
+      "license": "CC0-1.0 (Khronos glTF-Sample-Assets)"
+    },
+    {
+      "id": "antiquecamera_camera_roughness",
+      "category": "mask",
+      "local": "glTF-Sample-Assets/Models/AntiqueCamera/glTF/camera_camera_Roughness.png",
+      "license": "CC0-1.0 (Khronos glTF-Sample-Assets)"
+    },
+    {
+      "id": "avocado_basecolor",
+      "category": "albedo",
+      "local": "glTF-Sample-Assets/Models/Avocado/glTF/Avocado_baseColor.png",
+      "license": "CC0-1.0 (Khronos glTF-Sample-Assets)"
+    },
+    {
+      "id": "avocado_normal",
+      "category": "normal",
+      "local": "glTF-Sample-Assets/Models/Avocado/glTF/Avocado_normal.png",
+      "license": "CC0-1.0 (Khronos glTF-Sample-Assets)"
+    },
+    {
+      "id": "scatterplant_plant_basecolor",
+      "category": "albedo_alpha",
+      "local": "glTF-Sample-Assets/Models/ScatterPlant/glTF/ScatterPlant_Plant_BaseColor.png",
+      "license": "CC-BY-4.0 (Khronos glTF-Sample-Assets; see the model's LICENSE.md for attribution)"
+    },
+    {
+      "id": "diffusetransmissionplant_leaf",
+      "category": "albedo_alpha",
+      "local": "glTF-Sample-Assets/Models/DiffuseTransmissionPlant/glTF/img0.png",
+      "license": "CC-BY-4.0 (Khronos glTF-Sample-Assets; see the model's LICENSE.md for attribution)"
+    },
+    {
+      "id": "specularaa_hex",
+      "category": "normal",
+      "local": "SpecularAA/Content/Textures/Hex.png",
+      "license": "unknown (SpecularAA sample by MJP); local benchmarking only",
+      "tags": [
+        "quick"
+      ]
+    },
+    {
+      "id": "specularaa_bricks",
+      "category": "normal",
+      "local": "SpecularAA/Content/Textures/Bricks.png",
+      "license": "unknown (SpecularAA sample by MJP); local benchmarking only"
+    },
+    {
+      "id": "specularaa_brick",
+      "category": "albedo",
+      "local": "SpecularAA/Content/Textures/Brick.png",
+      "license": "unknown (SpecularAA sample by MJP); local benchmarking only"
+    },
+    {
+      "id": "specularaa_rocks_nm",
+      "category": "normal",
+      "local": "SpecularAA/Content/Textures/Rocks_NM_Height.PNG",
+      "license": "unknown (SpecularAA sample by MJP); local benchmarking only",
+      "tags": [
+        "quick"
+      ]
+    },
+    {
+      "id": "specularaa_stones_nm",
+      "category": "normal",
+      "local": "SpecularAA/Content/Textures/stones_NM_height.PNG",
+      "license": "unknown (SpecularAA sample by MJP); local benchmarking only"
+    },
+    {
+      "id": "forest_linden_atlas_albedo",
+      "category": "albedo",
+      "local": "vk_forest_ray_tracing/data/biome/Linden_A/model/T_Linden_Atlas_A1_Albedo_a3b9321844ee.png",
+      "license": "MIT (NVIDIA forest content pack, vk_forest_ray_tracing/data/LICENSE)"
+    },
+    {
+      "id": "forest_linden_bark_albedo",
+      "category": "albedo",
+      "local": "vk_forest_ray_tracing/data/biome/Linden_A/model/T_Linden_Bark_A1_Albedo_c055fe9a7368.png",
+      "license": "MIT (NVIDIA forest content pack, vk_forest_ray_tracing/data/LICENSE)"
+    },
+    {
+      "id": "forest_tree_trunk_bark_albedo",
+      "category": "albedo",
+      "local": "vk_forest_ray_tracing/data/biome/Tree_A/model/T_Tree_Trunk_Bark_A3_Albedo_feded9335dd6.png",
+      "license": "MIT (NVIDIA forest content pack, vk_forest_ray_tracing/data/LICENSE)"
+    },
+    {
+      "id": "forest_ashbark_albedo",
+      "category": "albedo",
+      "local": "vk_forest_ray_tracing/data/biome/Ash_Tree_A/model/T_AshBark_A1_Albedo_1c3dec96b00f.png",
+      "license": "MIT (NVIDIA forest content pack, vk_forest_ray_tracing/data/LICENSE)",
+      "tags": [
+        "large"
+      ]
+    },
+    {
+      "id": "forest_fraxinus_albedo",
+      "category": "albedo_alpha",
+      "local": "vk_forest_ray_tracing/data/biome/Ash_Tree_A/model/T_Fraxinus_excelsior_A_Albedo_b426d0a6540b.png",
+      "license": "MIT (NVIDIA forest content pack, vk_forest_ray_tracing/data/LICENSE)"
+    },
+    {
+      "id": "forest_bramble_albedo",
+      "category": "albedo_alpha",
+      "local": "vk_forest_ray_tracing/data/biome/Bramble_A/model/T_Bramble_A_Albedo_c06639e9e741.png",
+      "license": "MIT (NVIDIA forest content pack, vk_forest_ray_tracing/data/LICENSE)"
+    },
+    {
+      "id": "forest_cornus_albedo",
+      "category": "albedo_alpha",
+      "local": "vk_forest_ray_tracing/data/biome/Cornus_Sanguinea_A/T_Cornus_Sanguinea_A_Albedo_0b4db41b095c.png",
+      "license": "MIT (NVIDIA forest content pack, vk_forest_ray_tracing/data/LICENSE)"
+    },
+    {
+      "id": "forest_linden_bark_normal",
+      "category": "normal",
+      "local": "vk_forest_ray_tracing/data/biome/Linden_A/model/T_Linden_Bark_A1_Normal_5a67e931b14a.png",
+      "license": "MIT (NVIDIA forest content pack, vk_forest_ray_tracing/data/LICENSE)"
+    },
+    {
+      "id": "forest_tree_trunk_bark_normal",
+      "category": "normal",
+      "local": "vk_forest_ray_tracing/data/biome/Tree_A/model/T_Tree_Trunk_Bark_A3_Normal_c60458573d4b.png",
+      "license": "MIT (NVIDIA forest content pack, vk_forest_ray_tracing/data/LICENSE)"
+    },
+    {
+      "id": "forest_ashbark_normal",
+      "category": "normal",
+      "local": "vk_forest_ray_tracing/data/biome/Ash_Tree_A/model/T_AshBark_A1_Normal_8ac335d86f4f.png",
+      "license": "MIT (NVIDIA forest content pack, vk_forest_ray_tracing/data/LICENSE)",
+      "tags": [
+        "large"
+      ]
+    },
+    {
+      "id": "forest_bramble_normal",
+      "category": "normal",
+      "local": "vk_forest_ray_tracing/data/biome/Bramble_A/model/T_Bramble_A_Normal_6f7d56d8f302.png",
+      "license": "MIT (NVIDIA forest content pack, vk_forest_ray_tracing/data/LICENSE)",
+      "tags": [
+        "large"
+      ]
+    },
+    {
+      "id": "forest_linden_bark_orm",
+      "category": "orm",
+      "local": "vk_forest_ray_tracing/data/biome/Linden_A/model/T_Linden_Bark_A1_ORM_85a7850f8014.png",
+      "license": "MIT (NVIDIA forest content pack, vk_forest_ray_tracing/data/LICENSE)"
+    },
+    {
+      "id": "forest_fraxinus_ors",
+      "category": "orm",
+      "local": "vk_forest_ray_tracing/data/biome/Ash_Tree_A/model/T_Fraxinus_excelsior_A_ORS_05818da205f2.png",
+      "license": "MIT (NVIDIA forest content pack, vk_forest_ray_tracing/data/LICENSE)"
+    },
+    {
+      "id": "carrot_meadow",
+      "category": "hdr",
+      "local": "Carrot/engine/resources/textures/environment_maps/meadow_4k.hdr",
+      "license": "CC0-1.0 (Poly Haven 'meadow', copied from the Carrot engine resources)"
+    },
+    {
+      "id": "rtxdi_adams_place_bridge",
+      "category": "hdr",
+      "local": "RTXDI-Assets/environment/adams_place_bridge_4k.exr",
+      "license": "CC0-1.0 (Poly Haven HDRI, copied from RTXDI-Assets)"
+    },
+    {
+      "id": "rtxdi_rooftop_night",
+      "category": "hdr",
+      "local": "RTXDI-Assets/environment/rooftop_night_4k.exr",
+      "license": "CC0-1.0 (Poly Haven HDRI, copied from RTXDI-Assets)"
+    },
+    {
+      "id": "rtxdi_venetian_crossroads",
+      "category": "hdr",
+      "local": "RTXDI-Assets/environment/venetian_crossroads_4k.exr",
+      "license": "CC0-1.0 (Poly Haven HDRI, copied from RTXDI-Assets)"
+    }
+  ]
+}

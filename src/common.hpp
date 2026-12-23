@@ -1,0 +1,85 @@
+#pragma once
+
+// Internal helpers shared by the block encoders. Nothing here is part of the public interface.
+
+#include <slop/bc.hpp>
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+
+namespace slop::detail {
+    using u8 = std::uint8_t;
+    using u16 = std::uint16_t;
+    using u32 = std::uint32_t;
+    using u64 = std::uint64_t;
+    using i8 = std::int8_t;
+    using i32 = std::int32_t;
+    using i64 = std::int64_t;
+    using f32 = float;
+
+    // One 4x4 block of RGBA8 pixels, row-major, 4 bytes per pixel.
+    using BlockRgba8 = std::array<u8, 64>;
+    // One 4x4 block of one channel as integers: 0..255 (unorm) or -127..127 (snorm).
+    using BlockChannel = std::array<i32, 16>;
+    // One 4x4 block of RGB half floats (raw bits), 3 per pixel.
+    using BlockHalf = std::array<u16, 48>;
+
+    // Error weights per channel (RGBA), already combined from EncodeOptions.
+    struct Weights {
+        std::array<f32, 4> w = {1, 1, 1, 1};
+    };
+
+    // The options after clamping and sanitising, as the block encoders see them.
+    struct Settings {
+        int level = default_level;
+        Weights weights;
+        bool bc1_allow_three_color = true;
+        u8 bc1_alpha_threshold = 0;
+        u8 bc7_mode_mask = 0xFF;
+    };
+
+    template<typename T>
+    [[nodiscard]] constexpr auto clamp_to(T value, T lo, T hi) -> T {
+        return value < lo ? lo : (value > hi ? hi : value);
+    }
+
+    [[nodiscard]] inline auto square(f32 x) -> f32 { return x * x; }
+
+    // Writes fields into a 128-bit block, least significant bit first (the BC6H / BC7 bit order).
+    struct BitWriter128 {
+        std::array<u64, 2> words = {0, 0};
+        u32 position = 0;
+
+        void put(u32 value, u32 bits) {
+            for(u32 i = 0; i < bits; ++i, ++position) {
+                const u64 bit = (value >> i) & 1u;
+                words[position >> 6] |= bit << (position & 63u);
+            }
+        }
+
+        void store(u8* out16) const {
+            for(u32 i = 0; i < 16; ++i) { out16[i] = static_cast<u8>(words[i >> 3] >> ((i & 7u) * 8u)); }
+        }
+    };
+
+    inline void store_u16le(u8* out, u16 value) {
+        out[0] = static_cast<u8>(value);
+        out[1] = static_cast<u8>(value >> 8);
+    }
+
+    inline void store_u32le(u8* out, u32 value) {
+        for(u32 i = 0; i < 4; ++i) { out[i] = static_cast<u8>(value >> (8 * i)); }
+    }
+
+    inline void store_u64le(u8* out, u64 value, u32 bytes) {
+        for(u32 i = 0; i < bytes; ++i) { out[i] = static_cast<u8>(value >> (8 * i)); }
+    }
+
+    // Interpolation weights of 4-bit BC6H / BC7 indices (out of 64).
+    inline constexpr std::array<i32, 16> weights4 = {0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64};
+}

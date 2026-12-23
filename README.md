@@ -1,0 +1,177 @@
+# slop_coder
+
+A BCn (BC1–BC7) texture encoder library in C++, plus `slopbench`, a benchmark harness that measures its speed and
+quality against a few fast reference encoders. This is an experiment in how good an encoder an AI can build: the
+library starts deliberately simple, and every later improvement is measured with the harness.
+
+```
+include/slop/bc.hpp   the whole public interface (C++20, no dependencies)
+src/                  the library (C++26 inside, no third-party code, no allocation, no threads)
+bench/                slopbench: corpus scanning, timing, metrics, reports, reference-encoder adapters
+tests/                library unit tests (doctest) and a C++20-only header check
+corpus/manifest.json  where the test images come from
+tools/                fetch_assets.py, make_synthetic.py, summarize.py, compare_results.py
+cmake/                toolchains, dependencies, one file per reference encoder (cmake/references/)
+```
+
+## The interface
+
+```cpp
+#include <slop/bc.hpp>
+
+std::vector<std::uint8_t> out(slop::compressed_size(slop::Format::BC7, width, height));
+const slop::Surface surface{.pixels = rgba8, .width = width, .height = height};  // row_pitch 0 = packed
+const slop::Status status = slop::encode(slop::Format::BC7, surface, out, {.level = 5});
+```
+
+- Formats: BC1, BC2, BC3, BC4 and BC5 (UNORM and SNORM), BC6H (UF16 and SF16) and BC7.
+- Pixel types: RGBA8 UNORM, RGBA8 SNORM, RGBA16 float and RGBA32 float. `accepts(format, type)` gives which ones each
+  format takes.
+- Sizes: any width and height of at least 1. Partial edge blocks repeat the last column and row.
+- `EncodeOptions`:
+  - `level` runs from 0 (fastest) to 9 (best).
+  - `metric` is uniform or perceptual.
+  - `channel_weights` multiply the squared error per channel.
+  - BC1 punch-through: `bc1_alpha_threshold`, and `bc1_allow_three_color`.
+  - BC7: `bc7_mode_mask`.
+- Every function is `noexcept`. Errors come back as a `Status`, which `status_text()` turns into words.
+- The library never starts threads. For several threads, call `encode_rows()` on bands of block rows. Its output is
+  byte-identical to the same part of `encode()`.
+- The same input, options and build always give the same bytes.
+
+## What the encoders do now (version 0.1.0, the floor)
+
+| Format | Level 0 | Level ≥ 1 |
+|---|---|---|
+| BC1 (and the colour of BC2/BC3) | bounding-box endpoints | inset box, diagonal orientation, 3-colour mode tried (BC1 only) |
+| BC2 alpha | 4-bit rounding | same |
+| BC4, BC5, BC3 alpha | min/max endpoints, 8-value mode | 6-value mode (with exact 0/255 or −127/127) tried too |
+| BC7 | mode 6 only, bounding box, best p-bit pair | same |
+| BC6H | mode 11 only (10-bit endpoints, no deltas), bounding box | same |
+
+- Index selection always minimises the weighted error against the decoder's exact rounding (bcdec / D3D).
+- Levels above 1 currently behave like level 1. `bc7_mode_mask` has no effect yet, because only mode 6 exists.
+- Not done yet: PCA or least-squares endpoints, the other BC7 and BC6H modes, SIMD, RDO.
+
+## Building
+
+Requires CMake ≥ 4.0, Ninja, and Clang (clang-cl on Windows), MSVC or GCC. ISPC is needed only for two references
+(`ispc_tc` and `bc7e`).
+
+```powershell
+cmake --preset clang-x86_64-windows-msvc
+cmake --build --preset clang-x86_64-windows-msvc-release
+ctest --preset clang-x86_64-windows-msvc-release   # slop_tests, api_cxx20, slopbench selftest
+```
+
+Dependencies are fetched with CPM into `.cache/CPM` and pinned to tags or commits.
+
+| Option | Default | Effect |
+|---|---|---|
+| `SLOP_NATIVE` | ON | `-march=native` for everything (ISPC: SSE4/AVX2/AVX-512 with runtime dispatch) |
+| `SLOP_BUILD_BENCH` | ON | build slopbench and the references |
+| `SLOP_BUILD_TESTS` | ON | build the unit tests |
+| `SLOP_WITH_<NAME>` | ON | build one reference: `ETCPAK`, `ISPC_TC`, `RGBCX`, `ZAP`, `BASISU_BC7F`, `BC7E` |
+| `SLOP_ISPC_TARGETS` | see deps.cmake | ISPC instruction sets |
+
+The library target is `slop_coder`, with the alias `slop::coder`.
+
+## Test images
+
+```powershell
+python tools/fetch_assets.py                       # 105 files (about 1 GB) into assets/<category>/
+python tools/fetch_assets.py --copy-from <dir>     # reuse files another corpus folder already has
+python tools/fetch_assets.py --tags quick --assets assets_quick   # 14-image corpus for fast loops
+python tools/make_synthetic.py                     # edge cases into assets/synthetic and assets/synthetic_hdr
+```
+
+| Category | Formats | Content |
+|---|---|---|
+| photo | BC1, BC7 | Kodak suite |
+| albedo | BC1, BC7 | Poly Haven, glTF sample models, SpecularAA, forest |
+| albedo_alpha | BC2, BC3, BC7 | foliage, decals |
+| normal | BC5, BC7, BC1 | tangent-space normals |
+| mask | BC4 | roughness, AO, height |
+| orm | BC1, BC7 | packed occlusion / roughness / metallic |
+| hdr | BC6H | Poly Haven, RTXDI, Carrot HDRIs |
+| synthetic | BC1–BC5, BC7 | ramps, solid 565-exact and other colours, checkerboards, 1-px lines, noise, hue wheel, alpha ramps and cut-outs, normal bumps, odd sizes |
+| synthetic_hdr | BC6H | 2⁻¹⁴…2¹⁵ ramp, a tiny sun on a dark sky, power-of-two steps |
+
+`assets/LICENSES.md` lists the source and licence of every downloaded file.
+
+## Running the benchmark
+
+```powershell
+$sb = "build/clang-x86_64-windows-msvc/Release/slopbench.exe"
+& $sb list                                   # formats, encoders, presets, corpus
+& $sb run -j 0                               # everything, one pinned worker per physical core
+& $sb run -j 0 --encoders slop,ispc_tc --formats bc1,bc7 --categories photo
+& $sb run --assets assets_quick --skip-metrics flip,msssim     # quick iteration
+python tools/summarize.py                    # newest results/*.csv as a table, with the Pareto front marked
+```
+
+- Every encode runs on one pinned thread and is timed for at least 1 s and 5 runs. The median is reported.
+- Results whose encoder used other threads are flagged `[MT]`.
+- `-j N` runs N single-threaded worker processes, each on its own physical core.
+- `--resume latest` continues an interrupted run.
+- `--dump-dir` writes each result's `.dds`, the decoded `.png` and a FLIP error map.
+- Every encoder's output is decoded by bcdec, so no encoder grades itself.
+
+Metrics, per result, in `results/<timestamp>.csv`:
+- **Speed**:
+  - Mpix/s (median, min and mean ms);
+  - other-thread CPU share.
+- **PSNR**:
+  - per channel, plus luma PSNR-Y, MSE and RMSE;
+  - for BC6H: mPSNR, log-RMSE and RMSE.
+- **SSIM and MS-SSIM**:
+  - SSIM uses an 11×11 Gaussian window;
+  - MS-SSIM uses 5 scales, with the Wang 2003 weights.
+- **Worst blocks**:
+  - `block_psnr_p1`: the PSNR of the worst 1% of 4×4 blocks;
+  - `block_psnr_min`;
+  - `bad_block_share`: the share of blocks below `--bad-block-db` (default 30 dB).
+- **FLIP** (NVIDIA, LDR-FLIP or HDR-FLIP):
+  - columns `flip_mean` and `flip_p99`;
+  - sRGB colour textures and BC6H only;
+  - `--flip-ppd` sets the viewing distance.
+- **CIEDE2000**:
+  - columns `de00_mean` and `de00_p99`;
+  - sRGB colour textures in RGB formats only.
+- **Normal maps**: angular error, as mean, RMS, p99 and max.
+- **Size**: deflate size of the blocks, as a rough measure of how well they compress.
+
+## Reference encoders
+
+They were picked from a wider survey for being on the speed/quality front. Nothing slower than about 2 Mpix/s is
+included.
+
+| Reference | Formats: presets | Role |
+|---|---|---|
+| etcpak 2.1 | BC1/3/4/5: default | speed ceiling (SIMD) |
+| ispc_tc (Intel ISPC Texture Compressor) | BC1/3/4/5: default · BC6H: veryfast, basic · BC7: fast | SIMD sweet spot; the fast BC6H |
+| rgbcx 1.13 | BC1/3: l0, l5 · BC4/5: fast | scalar quality ladder |
+| zap 1.3.0 | BC1/3/4/5: rdo0 | best moderate-speed BC1–5 quality |
+| basisu bc7f 2.50 | BC7: fast, default, partial | fastest BC7 |
+| bc7e | BC7: ultrafast, veryfast, basic (+p) | BC7 quality ladder |
+
+None of the references encodes BC2, so `slop` has no BC2 competitor yet.
+
+## Licences of third-party code
+
+All third-party code is fetched at configure time and none of it is vendored:
+- **Harness**:
+  - fmt, cxxopts, libassert (MIT);
+  - wuffs (Apache-2.0);
+  - tinyexr (BSD-3), stb (MIT / public domain);
+  - bcdec (MIT / Unlicense);
+  - FLIP (BSD-3).
+- **Tests**: doctest (MIT).
+- **References**:
+  - etcpak (BSD-3);
+  - ISPC Texture Compressor (MIT);
+  - bc7enc_rdo, which provides rgbcx and bc7e (MIT / public domain);
+  - zap (MIT);
+  - Basis Universal (Apache-2.0).
+
+Check each licence before redistributing anything.
