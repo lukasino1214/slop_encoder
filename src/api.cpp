@@ -25,12 +25,14 @@ namespace slop {
             {.name = "BC7", .block_bytes = 16, .channels = 4, .is_signed = false, .hdr = false},
         }};
 
+        constexpr std::array<const char*, all_tiers.size()> tier_names = {"realtime", "fast", "balanced", "high", "production"};
+
         // Rec. 709 luma weights, scaled so the three sum to 3 like the uniform weights.
         constexpr std::array<f32, 3> perceptual_rgb = {0.2126f * 3.0f, 0.7152f * 3.0f, 0.0722f * 3.0f};
 
         [[nodiscard]] auto make_settings(const EncodeOptions& options) -> Settings {
             Settings s;
-            s.level = clamp_to(options.level, min_level, max_level);
+            s.tier = static_cast<u8>(options.tier) > static_cast<u8>(Tier::Production) ? Tier::Production : options.tier;
             for(u32 c = 0; c < 4; ++c) {
                 const f32 w = options.channel_weights[c];
                 s.weights.w[c] = (std::isfinite(w) && w > 0.0f) ? w : 0.0f;
@@ -75,16 +77,16 @@ namespace slop {
                 encode_color_block(block, settings, true, out + 8);
                 break;
             case Format::BC3:
-                encode_bc4_block(channel_of(block, 3, false), false, settings.level, out);
+                encode_bc4_block(channel_of(block, 3, false), false, settings.tier, out);
                 encode_color_block(block, settings, true, out + 8);
                 break;
             case Format::BC4_UNORM:
-            case Format::BC4_SNORM: encode_bc4_block(channel_of(block, 0, format == Format::BC4_SNORM), format == Format::BC4_SNORM, settings.level, out); break;
+            case Format::BC4_SNORM: encode_bc4_block(channel_of(block, 0, format == Format::BC4_SNORM), format == Format::BC4_SNORM, settings.tier, out); break;
             case Format::BC5_UNORM:
             case Format::BC5_SNORM: {
                 const bool is_signed = format == Format::BC5_SNORM;
-                encode_bc4_block(channel_of(block, 0, is_signed), is_signed, settings.level, out);
-                encode_bc4_block(channel_of(block, 1, is_signed), is_signed, settings.level, out + 8);
+                encode_bc4_block(channel_of(block, 0, is_signed), is_signed, settings.tier, out);
+                encode_bc4_block(channel_of(block, 1, is_signed), is_signed, settings.tier, out + 8);
             } break;
             case Format::BC7: encode_bc7_block(block, settings, out); break;
             case Format::BC6H_UF16:
@@ -103,6 +105,11 @@ namespace slop {
         case Status::InvalidRange: return "block rows outside the surface";
         }
         return "unknown status";
+    }
+
+    auto tier_name(Tier tier) noexcept -> const char* {
+        const auto index = static_cast<std::size_t>(tier);
+        return index < tier_names.size() ? tier_names[index] : "";
     }
 
     auto format_info(Format format) noexcept -> FormatInfo { return valid(format) ? format_table[static_cast<u32>(format)] : FormatInfo{}; }

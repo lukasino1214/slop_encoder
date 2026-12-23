@@ -144,9 +144,9 @@ namespace slop::detail {
         }
         for(f32& m : mean) { m /= static_cast<f32>(count); }
 
-        // Level 1+: put each endpoint on the diagonal the colours actually run along. The box's corners (lo, hi)
+        // Fast and above: put each endpoint on the diagonal the colours actually run along. The box's corners (lo, hi)
         // assume every channel rises together; a channel that falls while the widest channel rises is swapped.
-        if(settings.level >= 1) {
+        if(settings.tier >= Tier::Fast) {
             u32 reference = 0;
             for(u32 c = 1; c < 3; ++c) {
                 if(hi[c] - lo[c] > hi[reference] - lo[reference]) { reference = c; }
@@ -168,7 +168,7 @@ namespace slop::detail {
         if(!any_transparent) {
             Color a = box_hi;
             Color b = box_lo;
-            if(settings.level >= 1) {
+            if(settings.tier >= Tier::Fast) {
                 // Inset by 1/16 of the range (van Waveren, "Real-Time DXT Compression"): the interpolated colours
                 // then cover the box better than its extreme corners do.
                 const auto inset = [](i32& h, i32& l) {
@@ -182,7 +182,7 @@ namespace slop::detail {
             }
             best = fit_four(pixels, a, b, four_color_only, transparent, settings.weights);
         }
-        const bool try_three = !four_color_only && (any_transparent || (settings.level >= 1 && settings.bc1_allow_three_color));
+        const bool try_three = !four_color_only && (any_transparent || (settings.tier >= Tier::Fast && settings.bc1_allow_three_color));
         if(try_three) {
             const Candidate three = fit_three(pixels, box_hi, box_lo, transparent, settings.weights);
             if(three.error < best.error) { best = three; }

@@ -57,12 +57,20 @@ namespace slop {
         Perceptual,  // a luma-weighted error for colour textures; the exact weighting is the library's choice and may change
     };
 
-    inline constexpr int min_level = 0;
-    inline constexpr int max_level = 9;
-    inline constexpr int default_level = 5;
+    // Speed / quality tiers, fastest first: a later tier never spends less effort than an earlier one.
+    enum class Tier : std::uint8_t {
+        Realtime,    // maximum speed
+        Fast,
+        Balanced,    // the default
+        High,
+        Production,  // maximum quality
+    };
+
+    inline constexpr std::array all_tiers = {Tier::Realtime, Tier::Fast, Tier::Balanced, Tier::High, Tier::Production};
+    inline constexpr Tier default_tier = Tier::Balanced;
 
     struct EncodeOptions {
-        int level = default_level;                             // speed / quality: 0 fastest .. 9 best; clamped to that range
+        Tier tier = default_tier;                              // values past Production are read as Production
         ErrorMetric metric = ErrorMetric::Uniform;
         std::array<float, 4> channel_weights = {1, 1, 1, 1};  // RGBA multipliers on the squared error (negative is read as 0)
 
@@ -93,6 +101,9 @@ namespace slop {
 
     // Text for a Status ("ok", "output too small", ...).
     [[nodiscard]] auto status_text(Status status) noexcept -> const char*;
+
+    // Lower-case name of a tier ("realtime", "fast", "balanced", "high", "production"), "" for values outside Tier.
+    [[nodiscard]] auto tier_name(Tier tier) noexcept -> const char*;
 
     // A zeroed FormatInfo for values outside Format.
     [[nodiscard]] auto format_info(Format format) noexcept -> FormatInfo;

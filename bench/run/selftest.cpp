@@ -334,7 +334,7 @@ namespace slopbench {
                 }
             }
 
-            // Each extra level must not be worse than the one below it (l1 adds inset, orientation and 6-value mode).
+            // Each faster tier must not beat the slower one (fast adds inset, orientation and the 6-value mode).
             for(const BcFormat format : {BcFormat::BC1, BcFormat::BC4, BcFormat::BC5}) {
                 const FormatInfo& info = format_info(format);
                 const EncodeInput input{
@@ -343,12 +343,12 @@ namespace slopbench {
                     .srgb = false,
                 };
                 std::array<f64, 2> psnr = {};
-                for(u32 level = 0; level < 2; ++level) {
+                for(u32 tier = 0; tier < 2; ++tier) {
                     std::vector<u8> blocks(compressed_size(format, padded.width, padded.height));
-                    (void)slop->encode(input, level == 0 ? "l0" : "l1", blocks);
-                    psnr[level] = compare_ldr(padded, decode_ldr(format, blocks, padded.width, padded.height), w, h, info.channels, true).psnr;
+                    (void)slop->encode(input, tier == 0 ? "realtime" : "fast", blocks);
+                    psnr[tier] = compare_ldr(padded, decode_ldr(format, blocks, padded.width, padded.height), w, h, info.channels, true).psnr;
                 }
-                c.check(psnr[1] >= psnr[0] - 0.05, fmt::format("{} slop:l1 is not worse than l0", info.name), fmt::format("{:.2f} -> {:.2f} dB", psnr[0], psnr[1]));
+                c.check(psnr[1] >= psnr[0] - 0.05, fmt::format("{} slop:fast is not worse than realtime", info.name), fmt::format("{:.2f} -> {:.2f} dB", psnr[0], psnr[1]));
             }
 
             // A solid colour that 565 represents exactly must come back exactly.
@@ -364,7 +364,7 @@ namespace slopbench {
                 .surface = SurfaceRgba8{.pixels = solid.data.data(), .width = 8, .height = 8, .row_pitch = solid.row_pitch_bytes()},
                 .srgb = false,
             };
-            for(const std::string_view preset : {"l0", "l1"}) {
+            for(const std::string_view preset : {"realtime", "fast"}) {
                 std::vector<u8> solid_blocks(compressed_size(BcFormat::BC1, 8, 8));
                 (void)slop->encode(solid_input, preset, solid_blocks);
                 const LdrError solid_error = compare_ldr(solid, decode_ldr(BcFormat::BC1, solid_blocks, 8, 8), 8, 8, Channels::RGB, false);
@@ -379,7 +379,7 @@ namespace slopbench {
                 .srgb = false,
             };
             std::vector<u8> normal_blocks(compressed_size(BcFormat::BC5, 32, 32));
-            (void)slop->encode(normal_input, "l0", normal_blocks);
+            (void)slop->encode(normal_input, "realtime", normal_blocks);
             const AngularError angle = angular_error(normals, decode_ldr(BcFormat::BC5, normal_blocks, 32, 32), 32, 32, BcFormat::BC5);
             c.check(angle.mean < 1.5, "BC5 normal map: mean angular error < 1.5 degrees", fmt::format("{:.3f} mean, {:.3f} max", angle.mean, angle.max));
 

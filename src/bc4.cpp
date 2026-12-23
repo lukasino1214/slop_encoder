@@ -48,7 +48,7 @@ namespace slop::detail {
         }
     }
 
-    void encode_bc4_block(const BlockChannel& values, bool is_signed, int level, u8* out8) {
+    void encode_bc4_block(const BlockChannel& values, bool is_signed, Tier tier, u8* out8) {
         i32 lo = values[0];
         i32 hi = values[0];
         for(const i32 v : values) {
@@ -58,7 +58,7 @@ namespace slop::detail {
         // 8-value mode needs e0 > e1; a flat block (hi == lo) decodes exactly from index 0 either way.
         Candidate best = fit(values, hi, lo, is_signed);
 
-        if(level >= 1 && hi != lo) {
+        if(tier >= Tier::Fast && hi != lo) {
             // 6-value mode (e0 <= e1): the endpoints span the values between the two extremes, which the palette
             // holds exactly.
             const i32 min_value = is_signed ? -127 : 0;

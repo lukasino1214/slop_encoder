@@ -3,14 +3,12 @@
 
 #include <slop/bc.hpp>
 
-#include <charconv>
-
 namespace slopbench {
     namespace {
-        // Presets are library levels ("l<N>" -> EncodeOptions::level = N). Only levels whose output differs are
-        // listed; extend these tables as the encoder grows.
-        constexpr std::array<std::string_view, 2> levels_l0_l1 = {"l0", "l1"};
-        constexpr std::array<std::string_view, 1> levels_l0 = {"l0"};
+        // Presets are library tiers, by slop::tier_name() ("realtime" -> EncodeOptions::tier = Tier::Realtime). Only
+        // tiers whose output differs are listed; extend these tables as the encoder grows.
+        constexpr std::array<std::string_view, 2> tiers_realtime_fast = {"realtime", "fast"};
+        constexpr std::array<std::string_view, 1> tiers_realtime = {"realtime"};
 
         auto slop_format(BcFormat format) -> slop::Format {
             switch(format) {
@@ -25,12 +23,11 @@ namespace slopbench {
             return slop::Format::BC1;
         }
 
-        auto parse_level(std::string_view preset) -> std::optional<int> {
-            if(preset.size() < 2 || preset[0] != 'l') { return std::nullopt; }
-            int level = 0;
-            const auto [end, error] = std::from_chars(preset.data() + 1, preset.data() + preset.size(), level);
-            if(error != std::errc{} || end != preset.data() + preset.size()) { return std::nullopt; }
-            return level;
+        auto parse_tier(std::string_view preset) -> std::optional<slop::Tier> {
+            for(const slop::Tier tier : slop::all_tiers) {
+                if(preset == slop::tier_name(tier)) { return tier; }
+            }
+            return std::nullopt;
         }
 
         struct SlopEncoder final : Encoder {
@@ -38,8 +35,8 @@ namespace slopbench {
             [[nodiscard]] auto version() const -> std::string_view override { return slop::version(); }
             [[nodiscard]] auto supports(BcFormat /*format*/) const -> bool override { return true; }
             [[nodiscard]] auto presets(BcFormat format) const -> std::span<const std::string_view> override {
-                if(format == BcFormat::BC6H || format == BcFormat::BC7) { return levels_l0; }
-                return levels_l0_l1;
+                if(format == BcFormat::BC6H || format == BcFormat::BC7) { return tiers_realtime; }
+                return tiers_realtime_fast;
             }
             // ErrorMetric::Perceptual for the colour formats.
             [[nodiscard]] auto supports_perceptual(BcFormat format) const -> bool override {
@@ -49,11 +46,11 @@ namespace slopbench {
             auto encode(const EncodeInput& input, std::string_view preset, std::span<u8> out) -> std::expected<void, std::string> override {
                 if(auto valid = validate_input(input, out, name()); !valid) { return valid; }
                 if(!preset_index(presets(input.format), preset)) { return unknown_preset(name(), preset); }
-                const auto level = parse_level(preset);
-                if(!level) { return unknown_preset(name(), preset); }
+                const auto tier = parse_tier(preset);
+                if(!tier) { return unknown_preset(name(), preset); }
 
                 slop::EncodeOptions options;
-                options.level = *level;
+                options.tier = *tier;
                 options.metric = input.perceptual ? slop::ErrorMetric::Perceptual : slop::ErrorMetric::Uniform;
                 options.bc1_alpha_threshold = 0;  // BC1 is benchmarked opaque
 

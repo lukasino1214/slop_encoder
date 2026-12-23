@@ -31,6 +31,7 @@ namespace {
     using slop::Format;
     using slop::PixelType;
     using slop::Status;
+    using slop::Tier;
 
     constexpr std::array all_types = {PixelType::RGBA8_UNORM, PixelType::RGBA8_SNORM, PixelType::RGBA16_FLOAT, PixelType::RGBA32_FLOAT};
 
@@ -448,20 +449,20 @@ TEST_CASE("every Status path") {
     CHECK(slop::status_text(static_cast<Status>(99)) != nullptr);
 }
 
-TEST_CASE("round trip through bcdec stays above a quality floor, at every level and weighting") {
+TEST_CASE("round trip through bcdec stays above a quality floor, at every tier and weighting") {
     constexpr u32 w = 64;
     constexpr u32 h = 64;
     for(const Format format : slop::all_formats) {
         for(const PixelType type : all_types) {
             if(!slop::accepts(format, type)) { continue; }
             const Image image = source_for(format, w, h, type);
-            for(const int level : {0, 1, 5, 9}) {
+            for(const Tier tier : slop::all_tiers) {
                 for(const slop::ErrorMetric metric : {slop::ErrorMetric::Uniform, slop::ErrorMetric::Perceptual}) {
                     CAPTURE(format_name(format));
                     CAPTURE(static_cast<int>(type));
-                    CAPTURE(level);
+                    CAPTURE(slop::tier_name(tier));
                     CAPTURE(static_cast<int>(metric));
-                    const std::vector<u8> blocks = encode(format, image, {.level = level, .metric = metric});
+                    const std::vector<u8> blocks = encode(format, image, {.tier = tier, .metric = metric});
                     const Decoded decoded = decode(format, blocks, w, h);
                     if(is_hdr(format)) {
                         const LogError e = log_error(image, decoded);
@@ -528,8 +529,8 @@ TEST_CASE("encode_rows joins into encode's output for every split; encoding is d
     for(const Format format : slop::all_formats) {
         CAPTURE(format_name(format));
         const Image image = source_for(format, w, h, natural_type(format));
-        for(const int level : {0, 1}) {
-            const slop::EncodeOptions options{.level = level};
+        for(const Tier tier : {Tier::Realtime, Tier::Fast}) {
+            const slop::EncodeOptions options{.tier = tier};
             const std::vector<u8> whole = encode(format, image, options);
             CHECK(whole == encode(format, image, options));
             const std::size_t row_bytes = whole.size() / rows;
@@ -549,16 +550,40 @@ TEST_CASE("encode_rows joins into encode's output for every split; encoding is d
     }
 }
 
-TEST_CASE("levels are clamped; channel weights that are not positive and finite count as 0") {
+TEST_CASE("tiers have names; tiers past Production read as Production") {
+    std::set<std::string> names;
+    for(const Tier tier : slop::all_tiers) {
+        const std::string name = slop::tier_name(tier);
+        CHECK(!name.empty());
+        names.insert(name);
+    }
+    CHECK(names.size() == slop::all_tiers.size());
+    CHECK(std::string{slop::tier_name(Tier::Production)} == "production");
+    CHECK(std::string{slop::tier_name(static_cast<Tier>(99))}.empty());
+    CHECK(std::is_sorted(slop::all_tiers.begin(), slop::all_tiers.end()));
+    CHECK(std::find(slop::all_tiers.begin(), slop::all_tiers.end(), slop::default_tier) != slop::all_tiers.end());
+
+    const Image image = make_ldr(16, 16, PixelType::RGBA8_UNORM);
+    for(const Format format : {Format::BC1, Format::BC3, Format::BC4_UNORM, Format::BC7}) {
+        CAPTURE(format_name(format));
+        CHECK(encode(format, image, {.tier = static_cast<Tier>(99)}) == encode(format, image, {.tier = Tier::Production}));
+        // For now every tier from Fast up takes the same path; relax this once High and Production do more.
+        const auto fast = encode(format, image, {.tier = Tier::Fast});
+        for(const Tier tier : {Tier::Balanced, Tier::High, Tier::Production}) {
+            CAPTURE(slop::tier_name(tier));
+            CHECK(encode(format, image, {.tier = tier}) == fast);
+        }
+    }
+}
+
+TEST_CASE("channel weights that are not positive and finite count as 0") {
     const Image image = make_ldr(16, 16, PixelType::RGBA8_UNORM);
     for(const Format format : {Format::BC1, Format::BC3, Format::BC7}) {
         CAPTURE(format_name(format));
-        CHECK(encode(format, image, {.level = -5}) == encode(format, image, {.level = 0}));
-        CHECK(encode(format, image, {.level = 99}) == encode(format, image, {.level = 9}));
-        const auto zero_alpha = encode(format, image, {.level = 1, .channel_weights = {1, 1, 1, 0}});
-        CHECK(encode(format, image, {.level = 1, .channel_weights = {1, 1, 1, -3}}) == zero_alpha);
-        CHECK(encode(format, image, {.level = 1, .channel_weights = {1, 1, 1, std::numeric_limits<f32>::quiet_NaN()}}) == zero_alpha);
-        CHECK(encode(format, image, {.level = 1, .channel_weights = {1, 1, 1, std::numeric_limits<f32>::infinity()}}) == zero_alpha);
+        const auto zero_alpha = encode(format, image, {.tier = Tier::Fast, .channel_weights = {1, 1, 1, 0}});
+        CHECK(encode(format, image, {.tier = Tier::Fast, .channel_weights = {1, 1, 1, -3}}) == zero_alpha);
+        CHECK(encode(format, image, {.tier = Tier::Fast, .channel_weights = {1, 1, 1, std::numeric_limits<f32>::quiet_NaN()}}) == zero_alpha);
+        CHECK(encode(format, image, {.tier = Tier::Fast, .channel_weights = {1, 1, 1, std::numeric_limits<f32>::infinity()}}) == zero_alpha);
     }
     // All-zero weights still encode.
     const auto blocks = encode(Format::BC7, image, {.channel_weights = {0, 0, 0, 0}});
@@ -584,14 +609,14 @@ TEST_CASE("BC4 and BC5 read only their channels") {
 }
 
 TEST_CASE("solid blocks") {
-    SUBCASE("BC1: a 565-exact colour is lossless at every level") {
+    SUBCASE("BC1: a 565-exact colour is lossless at every tier") {
         Image image{8, 8, PixelType::RGBA8_UNORM};
         for(u32 y = 0; y < 8; ++y) {
             for(u32 x = 0; x < 8; ++x) { image.set_u8(x, y, {0xFF, 0x82, 0x00, 0xFF}); }  // 6-bit 32 -> 130
         }
-        for(const int level : {0, 1, 9}) {
-            CAPTURE(level);
-            CHECK(std::isinf(psnr(image, decode(Format::BC1, encode(Format::BC1, image, {.level = level}), 8, 8), 0, 3)));
+        for(const Tier tier : slop::all_tiers) {
+            CAPTURE(slop::tier_name(tier));
+            CHECK(std::isinf(psnr(image, decode(Format::BC1, encode(Format::BC1, image, {.tier = tier}), 8, 8), 0, 3)));
         }
     }
     SUBCASE("BC4/BC5: every value is lossless, UNORM and SNORM") {
@@ -606,8 +631,8 @@ TEST_CASE("solid blocks") {
                 for(u32 y = 0; y < 4; ++y) {
                     for(u32 x = 0; x < 4; ++x) { image.set_u8(x, y, {stored, other, 0, 0}); }
                 }
-                for(const int level : {0, 1}) {
-                    const Decoded d = decode(format, encode(format, image, {.level = level}), 4, 4);
+                for(const Tier tier : {Tier::Realtime, Tier::Fast}) {
+                    const Decoded d = decode(format, encode(format, image, {.tier = tier}), 4, 4);
                     all = all && std::isinf(psnr(image, d, 0, color_channels(format)));
                 }
             }
@@ -759,8 +784,8 @@ TEST_CASE("BC1 modes: punch-through alpha, opaque blocks never use index 3") {
     };
 
     SUBCASE("threshold 0: opaque, whatever the alpha") {
-        for(const int level : {0, 1, 9}) {
-            const std::vector<u8> bytes = encode(Format::BC1, image, {.level = level});
+        for(const Tier tier : slop::all_tiers) {
+            const std::vector<u8> bytes = encode(Format::BC1, image, {.tier = tier});
             bool opaque = true;
             blocks_of(bytes, [&](u16 c0, u16 c1, u32 indices) { opaque = opaque && (c0 > c1 || !uses_index3(indices)); });
             CHECK(opaque);
@@ -773,15 +798,15 @@ TEST_CASE("BC1 modes: punch-through alpha, opaque blocks never use index 3") {
         }
     }
     SUBCASE("no 3-colour mode when it is not allowed") {
-        const std::vector<u8> bytes = encode(Format::BC1, image, {.level = 9, .bc1_allow_three_color = false});
+        const std::vector<u8> bytes = encode(Format::BC1, image, {.tier = Tier::Production, .bc1_allow_three_color = false});
         bool four = true;
         blocks_of(bytes, [&](u16 c0, u16 c1, u32 indices) { four = four && (c0 > c1 || (c0 == c1 && indices == 0)); });
         CHECK(four);
     }
     SUBCASE("threshold 128: pixels below it decode as transparent black, the rest opaque") {
-        for(const int level : {0, 1}) {
-            CAPTURE(level);
-            const std::vector<u8> bytes = encode(Format::BC1, image, {.level = level, .bc1_alpha_threshold = 128});
+        for(const Tier tier : {Tier::Realtime, Tier::Fast}) {
+            CAPTURE(slop::tier_name(tier));
+            const std::vector<u8> bytes = encode(Format::BC1, image, {.tier = tier, .bc1_alpha_threshold = 128});
             const Decoded d = decode(Format::BC1, bytes, 32, 32);
             bool ok = true;
             for(u32 y = 0; y < 32; ++y) {
@@ -800,8 +825,8 @@ TEST_CASE("BC1 modes: punch-through alpha, opaque blocks never use index 3") {
             for(u32 x = 0; x < 32; ++x) { opaque.pixel(x, y)[3] = 255; }
         }
         for(const Format format : {Format::BC2, Format::BC3}) {
-            const auto with_alpha = encode(format, image, {.level = 1});
-            const auto without = encode(format, opaque, {.level = 1});
+            const auto with_alpha = encode(format, image, {.tier = Tier::Fast});
+            const auto without = encode(format, opaque, {.tier = Tier::Fast});
             bool same = true;
             for(std::size_t i = 0; i < with_alpha.size(); i += 16) { same = same && std::memcmp(with_alpha.data() + i + 8, without.data() + i + 8, 8) == 0; }
             CHECK(same);

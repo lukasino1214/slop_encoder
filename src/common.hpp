@@ -36,7 +36,7 @@ namespace slop::detail {
 
     // The options after clamping and sanitising, as the block encoders see them.
     struct Settings {
-        int level = default_level;
+        Tier tier = default_tier;
         Weights weights;
         bool bc1_allow_three_color = true;
         u8 bc1_alpha_threshold = 0;

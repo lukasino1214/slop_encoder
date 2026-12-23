@@ -21,7 +21,7 @@ cmake/                toolchains, dependencies, one file per reference encoder (
 
 std::vector<std::uint8_t> out(slop::compressed_size(slop::Format::BC7, width, height));
 const slop::Surface surface{.pixels = rgba8, .width = width, .height = height};  // row_pitch 0 = packed
-const slop::Status status = slop::encode(slop::Format::BC7, surface, out, {.level = 5});
+const slop::Status status = slop::encode(slop::Format::BC7, surface, out, {.tier = slop::Tier::Production});
 ```
 
 - Formats: BC1, BC2, BC3, BC4 and BC5 (UNORM and SNORM), BC6H (UF16 and SF16) and BC7.
@@ -29,7 +29,8 @@ const slop::Status status = slop::encode(slop::Format::BC7, surface, out, {.leve
   format takes.
 - Sizes: any width and height of at least 1. Partial edge blocks repeat the last column and row.
 - `EncodeOptions`:
-  - `level` runs from 0 (fastest) to 9 (best).
+  - `tier` picks speed against quality: `Realtime` (maximum speed), `Fast`, `Balanced` (the default), `High`,
+    `Production` (maximum quality). `tier_name()` gives each one's name.
   - `metric` is uniform or perceptual.
   - `channel_weights` multiply the squared error per channel.
   - BC1 punch-through: `bc1_alpha_threshold`, and `bc1_allow_three_color`.
@@ -41,7 +42,7 @@ const slop::Status status = slop::encode(slop::Format::BC7, surface, out, {.leve
 
 ## What the encoders do now (version 0.1.0, the floor)
 
-| Format | Level 0 | Level ≥ 1 |
+| Format | Realtime | Fast and above |
 |---|---|---|
 | BC1 (and the colour of BC2/BC3) | bounding-box endpoints | inset box, diagonal orientation, 3-colour mode tried (BC1 only) |
 | BC2 alpha | 4-bit rounding | same |
@@ -50,7 +51,7 @@ const slop::Status status = slop::encode(slop::Format::BC7, surface, out, {.leve
 | BC6H | mode 11 only (10-bit endpoints, no deltas), bounding box | same |
 
 - Index selection always minimises the weighted error against the decoder's exact rounding (bcdec / D3D).
-- Levels above 1 currently behave like level 1. `bc7_mode_mask` has no effect yet, because only mode 6 exists.
+- Balanced, High and Production currently behave like Fast. `bc7_mode_mask` has no effect yet, because only mode 6 exists.
 - Not done yet: PCA or least-squares endpoints, the other BC7 and BC6H modes, SIMD, RDO.
 
 ## Building
