@@ -338,12 +338,60 @@ namespace {
     auto source_for(Format format, u32 w, u32 h, PixelType type, std::size_t extra_pitch = 0, u8 fill = 0) -> Image {
         return is_hdr(format) ? make_hdr(w, h, type, format == Format::BC6H_SF16, extra_pitch, fill) : make_ldr(w, h, type, extra_pitch, fill);
     }
+
+    // The squared RGB error of every 4x4 block, in raster order of the blocks.
+    auto block_errors(const Image& source, const Decoded& decoded) -> std::vector<f64> {
+        const u32 bw = slop::blocks_for(source.width);
+        const u32 bh = slop::blocks_for(source.height);
+        std::vector<f64> errors(static_cast<std::size_t>(bw) * bh, 0.0);
+        for(u32 y = 0; y < source.height; ++y) {
+            for(u32 x = 0; x < source.width; ++x) {
+                for(u32 c = 0; c < 3; ++c) {
+                    const f64 d = source.value(x, y, c) - decoded.at(x, y, c);
+                    errors[static_cast<std::size_t>(y / 4) * bw + x / 4] += d * d;
+                }
+            }
+        }
+        return errors;
+    }
+
+    // An image of 4x4 blocks; block(bx, by) gives the colour of each pixel (x, y in 0..3) of a block. Opaque.
+    template<typename Pixel>
+    auto make_blocks(u32 blocks_x, u32 blocks_y, Pixel&& pixel) -> Image {
+        Image image{blocks_x * 4, blocks_y * 4, PixelType::RGBA8_UNORM};
+        for(u32 y = 0; y < image.height; ++y) {
+            for(u32 x = 0; x < image.width; ++x) {
+                const std::array<u8, 3> c = pixel(x / 4, y / 4, x % 4, y % 4);
+                image.set_u8(x, y, {c[0], c[1], c[2], 255});
+            }
+        }
+        return image;
+    }
+
+    // A BC1 colour block with every pixel on the same index (the BC1 order: 0, 1 the endpoints, 2, 3 the others).
+    auto bc1_block(u16 c0, u16 c1, u32 index) -> std::array<u8, 16> {
+        std::array<u8, 16> block = {};
+        block[0] = static_cast<u8>(c0);
+        block[1] = static_cast<u8>(c0 >> 8);
+        block[2] = static_cast<u8>(c1);
+        block[3] = static_cast<u8>(c1 >> 8);
+        u32 bits = 0;
+        for(u32 i = 0; i < 16; ++i) { bits |= index << (2 * i); }
+        std::memcpy(block.data() + 4, &bits, 4);
+        return block;
+    }
+
+    // A 565 colour with one channel set (0 = R, 1 = G, 2 = B) to field q and the others 0.
+    auto one_channel(u32 channel, u32 q) -> u16 {
+        constexpr std::array<u32, 3> shift = {11, 5, 0};
+        return static_cast<u16>(q << shift[channel]);
+    }
 }
 
 TEST_CASE("version and format table") {
-    CHECK(std::string{slop::version()} == "0.1.0");
+    CHECK(std::string{slop::version()} == "0.2.0");
     CHECK(SLOP_VERSION_MAJOR == 0);
-    CHECK(SLOP_VERSION_MINOR == 1);
+    CHECK(SLOP_VERSION_MINOR == 2);
     CHECK(SLOP_VERSION_PATCH == 0);
     std::set<std::string> names;
     for(const Format format : slop::all_formats) {
@@ -567,7 +615,10 @@ TEST_CASE("tiers have names; tiers past Production read as Production") {
     for(const Format format : {Format::BC1, Format::BC3, Format::BC4_UNORM, Format::BC7}) {
         CAPTURE(format_name(format));
         CHECK(encode(format, image, {.tier = static_cast<Tier>(99)}) == encode(format, image, {.tier = Tier::Production}));
-        // For now every tier from Fast up takes the same path; relax this once High and Production do more.
+    }
+    // BC4 and BC7 take the same path from Fast up for now (the BC1-BC3 colour encoder does more at every tier).
+    for(const Format format : {Format::BC4_UNORM, Format::BC7}) {
+        CAPTURE(format_name(format));
         const auto fast = encode(format, image, {.tier = Tier::Fast});
         for(const Tier tier : {Tier::Balanced, Tier::High, Tier::Production}) {
             CAPTURE(slop::tier_name(tier));
@@ -830,6 +881,196 @@ TEST_CASE("BC1 modes: punch-through alpha, opaque blocks never use index 3") {
             bool same = true;
             for(std::size_t i = 0; i < with_alpha.size(); i += 16) { same = same && std::memcmp(with_alpha.data() + i + 8, without.data() + i + 8, 8) == 0; }
             CHECK(same);
+        }
+    }
+}
+
+TEST_CASE("BC1-BC3 colour: a later tier never raises the error of any block") {
+    // Uniform weights: the encoder's error is then exactly the decoder's squared error, block by block.
+    Lcg rng{11};
+    const std::vector<Image> images = {
+        make_ldr(32, 32, PixelType::RGBA8_UNORM),
+        // A 2-pixel checker of two random colours per block.
+        make_blocks(8, 8,
+            [colours = [&] {
+                std::vector<std::array<u8, 3>> v;
+                for(int i = 0; i < 128; ++i) { v.push_back({static_cast<u8>(rng.range(0, 255)), static_cast<u8>(rng.range(0, 255)), static_cast<u8>(rng.range(0, 255))}); }
+                return v;
+            }()](u32 bx, u32 by, u32 x, u32 y) { return colours[(by * 8 + bx) * 2 + ((x / 2 + y / 2) % 2)]; }),
+        // A shallow ramp: a few code values over many pixels.
+        make_blocks(16, 4, [](u32 bx, u32 by, u32 x, u32 y) {
+            const auto v = static_cast<u8>(96 + (bx * 4 + x) / 6 + by);
+            return std::array<u8, 3>{v, static_cast<u8>(v + y / 2), static_cast<u8>(200 - v / 2)};
+        }),
+        // Noise.
+        make_blocks(8, 8, [&](u32, u32, u32, u32) {
+            return std::array<u8, 3>{static_cast<u8>(rng.range(0, 255)), static_cast<u8>(rng.range(0, 255)), static_cast<u8>(rng.range(0, 255))};
+        }),
+    };
+    for(const Format format : {Format::BC1, Format::BC2, Format::BC3}) {
+        CAPTURE(format_name(format));
+        for(std::size_t n = 0; n < images.size(); ++n) {
+            CAPTURE(n);
+            const Image& image = images[n];
+            std::vector<f64> previous;
+            for(const Tier tier : slop::all_tiers) {
+                CAPTURE(std::string{slop::tier_name(tier)});
+                const std::vector<f64> errors = block_errors(image, decode(format, encode(format, image, {.tier = tier}), image.width, image.height));
+                if(!previous.empty()) {
+                    std::size_t raised = 0;
+                    for(std::size_t b = 0; b < errors.size(); ++b) { raised += errors[b] > previous[b] ? 1 : 0; }
+                    CHECK(raised == 0);
+                }
+                previous = errors;
+            }
+        }
+    }
+}
+
+TEST_CASE("BC1-BC3 colour: a solid colour gets the least error any endpoints give") {
+    // Per channel and 8-bit value, the least squared error of the three palette points a solid block can use: an
+    // endpoint, the 4-colour point 2/3 a + 1/3 b, and the 3-colour midpoint. Read from bcdec over every field pair.
+    std::array<std::array<std::array<f64, 256>, 3>, 3> least = {};  // [point][channel][value]
+    for(auto& point : least) {
+        for(auto& channel : point) { channel.fill(std::numeric_limits<f64>::infinity()); }
+    }
+    for(u32 c = 0; c < 3; ++c) {
+        const u32 max = c == 1 ? 63 : 31;
+        for(u32 a = 0; a <= max; ++a) {
+            for(u32 b = 0; b <= max; ++b) {
+                const u16 ca = one_channel(c, a);
+                const u16 cb = one_channel(c, b);
+                std::array<u8, 64> rgba = {};
+                std::array<f64, 3> decoded = {};
+                bcdec_bc1(bc1_block(ca, cb, 0).data(), rgba.data(), 16);
+                decoded[0] = rgba[c];
+                // BC3 decodes its colour block in 4-colour mode whatever the endpoint order.
+                std::array<u8, 16> bc3 = {};
+                bc3[0] = 255;  // alpha 255
+                const std::array<u8, 16> colour = bc1_block(ca, cb, 2);
+                std::memcpy(bc3.data() + 8, colour.data(), 8);
+                bcdec_bc3(bc3.data(), rgba.data(), 16);
+                decoded[1] = rgba[c];
+                if(ca <= cb) {
+                    bcdec_bc1(bc1_block(ca, cb, 2).data(), rgba.data(), 16);
+                    decoded[2] = rgba[c];
+                } else {
+                    decoded[2] = -1000;  // not the 3-colour mode
+                }
+                for(u32 v = 0; v < 256; ++v) {
+                    for(u32 point = 0; point < 3; ++point) {
+                        const f64 d = static_cast<f64>(v) - decoded[point];
+                        least[point][c][v] = std::min(least[point][c][v], d * d);
+                    }
+                }
+            }
+        }
+    }
+    // Every value in every channel: grey, and the three channels a third of the range apart.
+    std::vector<std::array<u8, 3>> colours;
+    for(u32 v = 0; v < 256; ++v) {
+        colours.push_back({static_cast<u8>(v), static_cast<u8>(v), static_cast<u8>(v)});
+        colours.push_back({static_cast<u8>(v), static_cast<u8>((v + 85) % 256), static_cast<u8>((v + 170) % 256)});
+    }
+    const Image image = make_blocks(16, static_cast<u32>(colours.size() / 16), [&](u32 bx, u32 by, u32, u32) { return colours[by * 16 + bx]; });
+
+    struct Case {
+        Format format;
+        bool three_color;
+    };
+    for(const Case tc : {Case{Format::BC1, true}, Case{Format::BC1, false}, Case{Format::BC3, false}}) {
+        CAPTURE(format_name(tc.format));
+        CAPTURE(tc.three_color);
+        for(const Tier tier : slop::all_tiers) {
+            CAPTURE(std::string{slop::tier_name(tier)});
+            const std::vector<u8> bytes = encode(tc.format, image, {.tier = tier, .bc1_allow_three_color = tc.three_color});
+            const std::vector<f64> errors = block_errors(image, decode(tc.format, bytes, image.width, image.height));
+            std::size_t wrong = 0;
+            for(std::size_t i = 0; i < colours.size(); ++i) {
+                std::array<f64, 3> sum = {};
+                for(u32 point = 0; point < 3; ++point) {
+                    for(u32 c = 0; c < 3; ++c) { sum[point] += least[point][c][colours[i][c]]; }
+                }
+                const f64 best = 16.0 * std::min({sum[0], sum[1], tc.three_color && tc.format == Format::BC1 ? sum[2] : std::numeric_limits<f64>::infinity()});
+                if(errors[i] != best) {
+                    ++wrong;
+                    MESSAGE("colour ", int{colours[i][0]}, " ", int{colours[i][1]}, " ", int{colours[i][2]}, ": ", errors[i], " instead of ", best);
+                }
+            }
+            CHECK(wrong == 0);
+        }
+    }
+}
+
+TEST_CASE("BC1-BC3 colour: blocks of two 565 colours are lossless") {
+    // A 2-pixel checker of two different colours that 565 represents exactly: endpoints as the decoder expands them
+    // (bcdec rounds v * 255 / 63 for green, which is not always bit replication).
+    Lcg rng{5};
+    const auto exact = [&] {
+        std::array<u8, 64> rgba = {};
+        bcdec_bc1(bc1_block(static_cast<u16>(rng.next() & 0xFFFFu), 0, 0).data(), rgba.data(), 16);
+        return std::array<u8, 3>{rgba[0], rgba[1], rgba[2]};
+    };
+    std::vector<std::array<u8, 3>> colours;
+    while(colours.size() < 2 * 256) {
+        const auto first = exact();
+        const auto second = exact();
+        if(first == second) { continue; }
+        colours.push_back(first);
+        colours.push_back(second);
+    }
+    const Image image = make_blocks(16, 16, [&](u32 bx, u32 by, u32 x, u32 y) { return colours[(by * 16 + bx) * 2 + ((x / 2 + y / 2) % 2)]; });
+    for(const Format format : {Format::BC1, Format::BC3}) {
+        CAPTURE(format_name(format));
+        for(const Tier tier : slop::all_tiers) {
+            CAPTURE(std::string{slop::tier_name(tier)});
+            const std::vector<f64> errors = block_errors(image, decode(format, encode(format, image, {.tier = tier}), image.width, image.height));
+            std::size_t lossy = 0;
+            for(std::size_t b = 0; b < errors.size(); ++b) {
+                if(errors[b] > 0.0) {
+                    ++lossy;
+                    MESSAGE("block ", b, ": ", int{colours[b * 2][0]}, " ", int{colours[b * 2][1]}, " ", int{colours[b * 2][2]}, " / ", int{colours[b * 2 + 1][0]}, " ",
+                        int{colours[b * 2 + 1][1]}, " ", int{colours[b * 2 + 1][2]}, " error ", errors[b]);
+                }
+            }
+            CHECK(lossy == 0);
+        }
+    }
+}
+
+TEST_CASE("BC1-BC3 colour: blocks of one decoded 4-colour palette are lossless at High and Production") {
+    // Random endpoints, their palette as the decoder makes it, and a block that uses every entry.
+    Lcg rng{9};
+    std::vector<std::array<std::array<u8, 3>, 4>> palettes;
+    while(palettes.size() < 256) {
+        const auto c0 = static_cast<u16>(rng.next() & 0xFFFFu);
+        const auto c1 = static_cast<u16>(rng.next() & 0xFFFFu);
+        if(c0 <= c1) { continue; }
+        std::array<std::array<u8, 3>, 4> palette = {};
+        for(u32 k = 0; k < 4; ++k) {
+            std::array<u8, 64> rgba = {};
+            bcdec_bc1(bc1_block(c0, c1, k).data(), rgba.data(), 16);
+            palette[k] = {rgba[0], rgba[1], rgba[2]};
+        }
+        palettes.push_back(palette);
+    }
+    std::vector<std::array<u8, 16>> picks;
+    for(std::size_t b = 0; b < palettes.size(); ++b) {
+        std::array<u8, 16> pick = {0, 1, 2, 3};
+        for(u32 i = 4; i < 16; ++i) { pick[i] = static_cast<u8>(rng.range(0, 3)); }
+        for(u32 i = 15; i > 0; --i) { std::swap(pick[i], pick[static_cast<u32>(rng.range(0, static_cast<int>(i)))]); }
+        picks.push_back(pick);
+    }
+    const Image image = make_blocks(16, 16, [&](u32 bx, u32 by, u32 x, u32 y) {
+        const std::size_t b = by * 16 + bx;
+        return palettes[b][picks[b][y * 4 + x]];
+    });
+    for(const Format format : {Format::BC1, Format::BC3}) {
+        CAPTURE(format_name(format));
+        for(const Tier tier : {Tier::High, Tier::Production}) {
+            CAPTURE(std::string{slop::tier_name(tier)});
+            const std::vector<f64> errors = block_errors(image, decode(format, encode(format, image, {.tier = tier}), image.width, image.height));
+            CHECK(std::count_if(errors.begin(), errors.end(), [](f64 e) { return e > 0.0; }) == 0);
         }
     }
 }

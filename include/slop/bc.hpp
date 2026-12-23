@@ -12,7 +12,7 @@
 #include <span>
 
 #define SLOP_VERSION_MAJOR 0
-#define SLOP_VERSION_MINOR 1
+#define SLOP_VERSION_MINOR 2
 #define SLOP_VERSION_PATCH 0
 
 namespace slop {
@@ -130,6 +130,6 @@ namespace slop {
     [[nodiscard]] auto encode_rows(Format format, const Surface& surface, std::uint32_t first_block_row, std::uint32_t block_row_count, std::span<std::uint8_t> out,
         const EncodeOptions& options = {}) noexcept -> Status;
 
-    // "0.1.0"
+    // "0.2.0"
     [[nodiscard]] auto version() noexcept -> const char*;
 }

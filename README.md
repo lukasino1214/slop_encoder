@@ -40,19 +40,33 @@ const slop::Status status = slop::encode(slop::Format::BC7, surface, out, {.tier
   byte-identical to the same part of `encode()`.
 - The same input, options and build always give the same bytes.
 
-## What the encoders do now (version 0.1.0, the floor)
+## What the encoders do now (version 0.2.0)
+
+BC1, and the colour of BC2/BC3, uses all five tiers. Each tier runs the stages of the one below it, then its own, and
+keeps a candidate only when it lowers the exact decoded error, so no block gets worse from one tier to the next:
+
+| Tier | BC1 (and the colour of BC2/BC3) |
+|---|---|
+| Realtime | solid blocks from exact single-colour tables; otherwise indices from the principal axis, two least-squares passes |
+| Fast | least squares with an exact per-channel search of the quantized endpoints, iterated |
+| Balanced | 3-colour mode (opaque BC1), the mean for near-flat blocks, a cluster fit near the current clusters |
+| High | cluster fit over every ordered split of the block's colours, with quantized endpoints |
+| Production | iterated cluster fit (several splits refined, re-sorted), then a hill climb on the endpoints |
+
+The other formats:
 
 | Format | Realtime | Fast and above |
 |---|---|---|
-| BC1 (and the colour of BC2/BC3) | bounding-box endpoints | inset box, diagonal orientation, 3-colour mode tried (BC1 only) |
 | BC2 alpha | 4-bit rounding | same |
 | BC4, BC5, BC3 alpha | min/max endpoints, 8-value mode | 6-value mode (with exact 0/255 or −127/127) tried too |
 | BC7 | mode 6 only, bounding box, best p-bit pair | same |
 | BC6H | mode 11 only (10-bit endpoints, no deltas), bounding box | same |
 
 - Index selection always minimises the weighted error against the decoder's exact rounding (bcdec / D3D).
-- Balanced, High and Production currently behave like Fast. `bc7_mode_mask` has no effect yet, because only mode 6 exists.
-- Not done yet: PCA or least-squares endpoints, the other BC7 and BC6H modes, SIMD, RDO.
+- Opaque BC1 blocks never use index 3 (black), even where it would lower the error.
+- Outside BC1–BC3, Balanced, High and Production behave like Fast. `bc7_mode_mask` has no effect yet, because only
+  mode 6 exists.
+- Not done yet: the other BC7 and BC6H modes, SIMD, RDO.
 
 ## Building
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 4.0)
-project(slop_coder VERSION 0.1.0 LANGUAGES C CXX)
+project(slop_coder VERSION 0.2.0 LANGUAGES C CXX)
 
 include(cmake/warnings.cmake)
 include(cmake/static_analysis.cmake)

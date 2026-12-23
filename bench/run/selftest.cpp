@@ -334,21 +334,26 @@ namespace slopbench {
                 }
             }
 
-            // Each faster tier must not beat the slower one (fast adds inset, orientation and the 6-value mode).
-            for(const BcFormat format : {BcFormat::BC1, BcFormat::BC4, BcFormat::BC5}) {
+            // Each slower tier must not be worse than the faster one before it. The BC1-BC3 colour encoder never raises a
+            // block's error from one tier to the next; BC4/BC5 fast adds inset, orientation and the 6-value mode.
+            for(const BcFormat format : {BcFormat::BC1, BcFormat::BC3, BcFormat::BC4, BcFormat::BC5}) {
                 const FormatInfo& info = format_info(format);
                 const EncodeInput input{
                     .format = format,
                     .surface = SurfaceRgba8{.pixels = padded.data.data(), .width = padded.width, .height = padded.height, .row_pitch = padded.row_pitch_bytes()},
                     .srgb = false,
                 };
-                std::array<f64, 2> psnr = {};
-                for(u32 tier = 0; tier < 2; ++tier) {
+                const std::span<const std::string_view> presets = slop->presets(format);
+                std::vector<f64> psnr;
+                for(const std::string_view preset : presets) {
                     std::vector<u8> blocks(compressed_size(format, padded.width, padded.height));
-                    (void)slop->encode(input, tier == 0 ? "realtime" : "fast", blocks);
-                    psnr[tier] = compare_ldr(padded, decode_ldr(format, blocks, padded.width, padded.height), w, h, info.channels, true).psnr;
+                    (void)slop->encode(input, preset, blocks);
+                    psnr.push_back(compare_ldr(padded, decode_ldr(format, blocks, padded.width, padded.height), w, h, info.channels, true).psnr);
                 }
-                c.check(psnr[1] >= psnr[0] - 0.05, fmt::format("{} slop:fast is not worse than realtime", info.name), fmt::format("{:.2f} -> {:.2f} dB", psnr[0], psnr[1]));
+                for(usize i = 1; i < presets.size(); ++i) {
+                    c.check(psnr[i] >= psnr[i - 1] - 0.05, fmt::format("{} slop:{} is not worse than {}", info.name, presets[i], presets[i - 1]),
+                        fmt::format("{:.2f} -> {:.2f} dB", psnr[i - 1], psnr[i]));
+                }
             }
 
             // A solid colour that 565 represents exactly must come back exactly.
