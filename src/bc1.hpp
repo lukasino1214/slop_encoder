@@ -22,7 +22,10 @@ namespace slop::detail {
     //   Balanced and High skip the cluster fit when the error is already small.
     // The work runs on SIMD vectors with one block per lane (src/bc1_kernel.hpp), on the widest instruction set the
     // CPU has. Every instruction set gives the same bytes, and a block's bytes do not depend on the other blocks.
+    // Needs color_kernel_available().
     void encode_color_blocks(const u32* pixels, u32 count, const Settings& settings, bool four_color_only, u8* out, std::size_t stride);
+    // Whether the CPU can run a kernel of this build: on x86-64 it needs SSE4.2.
+    [[nodiscard]] auto color_kernel_available() -> bool;
 
     namespace bc1 {
         // The options as the kernels see them. Plain arrays: the kernels call no function of a shared type.
@@ -36,19 +39,22 @@ namespace slop::detail {
         };
 
         // The instruction sets with a kernel. Default is the only one off x86-64: the compiler's own instruction set.
-        enum class Isa : u8 { Sse2, Avx2, Avx512, Default };
+        // SSE4.2 is the lowest on x86-64: SSE2 lacks the 32-bit multiplies, blends, integer min/max and floor the kernel
+        // uses everywhere, and emulates each with several instructions.
+        enum class Isa : u8 { Sse42, Avx2, Avx512, Default };
 
         [[nodiscard]] auto isa_name(Isa isa) -> const char*;
         // Whether this build has a kernel for isa and the CPU (and OS) can run it.
         [[nodiscard]] auto isa_available(Isa isa) -> bool;
-        // The kernel encode_color_blocks uses: the widest available one.
+        // The kernel encode_color_blocks uses: the widest available one. On an x86-64 CPU without SSE4.2 there is none,
+        // and this returns Default, which isa_available() rejects there.
         [[nodiscard]] auto best_isa() -> Isa;
         [[nodiscard]] auto make_params(const Settings& settings, bool four_color_only) -> KernelParams;
         // One kernel, for tests and benchmarks; isa must be available.
         void encode_color_blocks_with(Isa isa, const u32* pixels, u32 count, const KernelParams& params, u8* out, std::size_t stride);
 
         // The kernels (src/bc1_kernel_<isa>.cpp), each compiled for its instruction set.
-        void encode_color_blocks_sse2(const u32* pixels, u32 count, const KernelParams& params, u8* out, std::size_t stride);
+        void encode_color_blocks_sse42(const u32* pixels, u32 count, const KernelParams& params, u8* out, std::size_t stride);
         void encode_color_blocks_avx2(const u32* pixels, u32 count, const KernelParams& params, u8* out, std::size_t stride);
         void encode_color_blocks_avx512(const u32* pixels, u32 count, const KernelParams& params, u8* out, std::size_t stride);
         void encode_color_blocks_default(const u32* pixels, u32 count, const KernelParams& params, u8* out, std::size_t stride);

@@ -90,6 +90,7 @@ namespace slop {
         UnsupportedPixelType,  // the format does not accept this pixel type (see accepts())
         OutputTooSmall,        // out has fewer bytes than the blocks need
         InvalidRange,          // encode_rows: rows outside the surface
+        UnsupportedCpu,        // BC1, BC2, BC3 on an x86-64 CPU without SSE4.2 (made before about 2013)
     };
 
     struct FormatInfo {

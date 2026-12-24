@@ -1,7 +1,7 @@
 #pragma once
 
 // The colour encoder of BC1, BC2 and BC3 on SIMD vectors: one block per lane (16 blocks per vector on AVX-512, 8 on
-// AVX2, 4 on SSE2 and NEON).
+// AVX2, 4 on SSE4.2 and NEON).
 //
 // This header is compiled once per instruction set (src/bc1_kernel_<isa>.cpp, each with its own compiler flags), and
 // src/bc1.cpp runs the widest kernel the CPU supports. Two rules make that safe:
@@ -12,7 +12,9 @@
 //   - No shared code compiled for the wrong CPU. Everything here has internal linkage (an unnamed namespace) or is a
 //     template on the instruction set, and it calls no function of a shared non-template type at run time (no
 //     std::array, std::min, ...): the linker could otherwise keep, say, the AVX-512 copy of such a function for the
-//     SSE2 kernel.
+//     SSE4.2 kernel. The standard headers can still emit such functions by themselves (with the DLL runtime, MSVC's
+//     <ostream>, which xsimd includes, emits std::time_get<...>::_Getvals in every file), so they are compiled for the
+//     x86-64 baseline below whatever this file's flags. cmake/check_kernel_objects.cmake (a test) checks the objects.
 //
 // The algorithm (the tiers are listed in bc1.hpp). Every candidate endpoint pair is judged by evaluate(), which builds
 // the palette exactly as the decoder does and picks the nearest entry for every pixel; a candidate replaces the best
@@ -29,14 +31,55 @@
 // endpoints (and reversing the indices) gives exactly the same decoded colours, so the endpoint order the decoder
 // needs to pick a mode costs nothing. Indices are kept packed, 2 bits per pixel (pixel i in bits 2i and 2i + 1).
 
+// Every standard header this file and xsimd include, for the x86-64 baseline (SSE2): functions declared between push
+// and pop get target("no-sse3"), which also turns off everything built on SSE3 (SSSE3, SSE4, AVX, ...). They are
+// first included here, so the later includes find them done. The intrinsics keep their own targets, so they come
+// first. Only clang has the pragma; with other compilers, the check above is what guards the build.
+#if defined(__clang__) && (defined(__x86_64__) || defined(_M_X64))
+    #include <immintrin.h>
+    #pragma clang attribute push(__attribute__((target("no-sse3"))), apply_to = function)
+#endif
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cassert>
+#include <climits>
+#include <cmath>
+#include <complex>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <initializer_list>
+#include <limits>
+#include <memory>
+#include <numeric>
+#include <ostream>
+#include <span>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+#include <version>
+#if defined(_WIN32)
+    #include <malloc.h>
+#endif
+#if defined(__clang__) && (defined(__x86_64__) || defined(_M_X64))
+    #pragma clang attribute pop
+#endif
+
 #include "bc1.hpp"
 #include "bc1_tables.hpp"
 
 #include <xsimd/xsimd.hpp>
 
-#include <cstddef>
-#include <cstdint>
-#include <limits>
+// evaluate() is called from a dozen places; inlined everywhere it gains 1-4% at Realtime to Balanced. (Inlining
+// refine and sort_points as well gains nothing more.)
+#if defined(_MSC_VER) && !defined(__clang__)
+    #define SLOP_KERNEL_FORCE_INLINE __forceinline
+#else
+    #define SLOP_KERNEL_FORCE_INLINE [[gnu::always_inline]] inline
+#endif
 
 namespace slop::detail::bc1 {
     namespace {
@@ -494,7 +537,7 @@ namespace slop::detail::bc1 {
             // The decoder's palette for endpoints q0, q1 in the requested mode (4 or 3 per lane), the nearest entry for
             // every pixel, and the exact weighted error. Equal endpoints decode in 3-colour mode in BC1, whatever was
             // requested.
-            [[nodiscard]] auto evaluate(const I (&q0)[3], const I (&q1)[3], const I& colors) const -> Solution {
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE auto evaluate(const I (&q0)[3], const I (&q1)[3], const I& colors) const -> Solution {
                 Solution s;
                 for(u32 c = 0; c < 3; ++c) {
                     s.q0[c] = q0[c];
@@ -1426,3 +1469,5 @@ namespace slop::detail::bc1 {
         }
     }
 }
+
+#undef SLOP_KERNEL_FORCE_INLINE

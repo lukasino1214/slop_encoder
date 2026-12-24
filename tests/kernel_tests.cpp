@@ -18,7 +18,7 @@ namespace {
     using slop::Tier;
     namespace bc1 = slop::detail::bc1;
 
-    constexpr std::array all_isas = {bc1::Isa::Sse2, bc1::Isa::Avx2, bc1::Isa::Avx512, bc1::Isa::Default};
+    constexpr std::array all_isas = {bc1::Isa::Sse42, bc1::Isa::Avx2, bc1::Isa::Avx512, bc1::Isa::Default};
     constexpr std::array all_tiers = {Tier::Realtime, Tier::Fast, Tier::Balanced, Tier::High, Tier::Production};
 
     struct Lcg {

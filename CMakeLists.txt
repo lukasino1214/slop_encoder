@@ -50,25 +50,53 @@ include(cmake/xsimd.cmake)
 
 # The BC1-BC3 colour encoder is one kernel (src/bc1_kernel.hpp) compiled once per instruction set; src/bc1.cpp picks
 # the widest one the CPU supports at run time. Every instruction set gives the same bytes. On x86-64 the kernels are
-# SSE2 (the baseline), AVX2 and AVX-512; elsewhere there is one, for the compiler's default instruction set.
+# SSE4.2, AVX2 and AVX-512 (a CPU without SSE4.2 gets Status::UnsupportedCpu for BC1-BC3); elsewhere there is one, for
+# the compiler's default instruction set.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x64)$")
     set(SLOP_KERNELS_X86 1)
-    set(SLOP_KERNEL_SOURCES "src/bc1_kernel_sse2.cpp" "src/bc1_kernel_avx2.cpp" "src/bc1_kernel_avx512.cpp")
-    set(_slop_avx2 -mavx2)
-    set(_slop_avx512 -mavx512f -mavx512cd -mavx512bw -mavx512dq -mavx512vl)
-    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
-        list(TRANSFORM _slop_avx2 PREPEND "/clang:")
-        list(TRANSFORM _slop_avx512 PREPEND "/clang:")
-    elseif(MSVC)
-        set(_slop_avx2 /arch:AVX2)
-        set(_slop_avx512 /arch:AVX512)
+    if(MSVC AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        # cl.exe compiles every kernel with the flags of the whole build. The standard headers emit shared functions
+        # into every file that includes them (src/bc1_kernel.hpp), and cl.exe, unlike clang, cannot compile those for an
+        # older CPU than the rest of the file: from a file with its own /arch, the linker could hand them to the whole
+        # program. SSE4.2 needs no /arch, since cl.exe accepts the SSE4.1 intrinsics in any file; only xsimd has to be
+        # told. AVX2 and AVX-512 need /arch, so they come only with SLOP_NATIVE (/arch:AVX2 for everything).
+        set(SLOP_KERNEL_ISAS sse42)
+        if(SLOP_NATIVE)
+            list(APPEND SLOP_KERNEL_ISAS avx2)
+        else()
+            set_source_files_properties("src/bc1_kernel_sse42.cpp" PROPERTIES COMPILE_DEFINITIONS "__SSE4_1__;__SSE4_2__")
+        endif()
+        set(SLOP_KERNEL_OWN_FLAGS OFF)
+    else()
+        set(SLOP_KERNEL_ISAS sse42 avx2 avx512)
+        set(SLOP_KERNEL_OWN_FLAGS ON)
+        set(_slop_flags_sse42 -msse4.2)
+        set(_slop_flags_avx2 -mavx2)
+        set(_slop_flags_avx512 -mavx512f -mavx512cd -mavx512bw -mavx512dq -mavx512vl)
+        foreach(isa sse42 avx2 avx512)
+            if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")  # clang-cl, which has no /arch:SSE4.2
+                list(TRANSFORM _slop_flags_${isa} PREPEND "/clang:")
+            endif()
+            set_source_files_properties("src/bc1_kernel_${isa}.cpp" PROPERTIES COMPILE_OPTIONS "${_slop_flags_${isa}}")
+        endforeach()
     endif()
-    set_source_files_properties("src/bc1_kernel_avx2.cpp" PROPERTIES COMPILE_OPTIONS "${_slop_avx2}")
-    set_source_files_properties("src/bc1_kernel_avx512.cpp" PROPERTIES COMPILE_OPTIONS "${_slop_avx512}")
 else()
     set(SLOP_KERNELS_X86 0)
-    set(SLOP_KERNEL_SOURCES "src/bc1_kernel_default.cpp")
+    set(SLOP_KERNEL_ISAS default)
+    set(SLOP_KERNEL_OWN_FLAGS OFF)
 endif()
+# SLOP_KERNEL_<ISA> tells src/bc1.cpp which kernels the build has.
+set(SLOP_KERNEL_SOURCES "")
+set(SLOP_KERNEL_DEFINITIONS "")
+foreach(isa sse42 avx2 avx512 default)
+    string(TOUPPER "${isa}" _slop_isa)
+    if(isa IN_LIST SLOP_KERNEL_ISAS)
+        list(APPEND SLOP_KERNEL_SOURCES "src/bc1_kernel_${isa}.cpp")
+        list(APPEND SLOP_KERNEL_DEFINITIONS "SLOP_KERNEL_${_slop_isa}=1")
+    else()
+        list(APPEND SLOP_KERNEL_DEFINITIONS "SLOP_KERNEL_${_slop_isa}=0")
+    endif()
+endforeach()
 
 add_library(slop_coder STATIC
     "src/api.cpp"
@@ -81,7 +109,7 @@ add_library(slop_coder STATIC
 add_library(slop::coder ALIAS slop_coder)
 target_include_directories(slop_coder PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>" PRIVATE "src")
 target_compile_features(slop_coder PUBLIC cxx_std_20)
-target_compile_definitions(slop_coder PRIVATE SLOP_KERNELS_X86=${SLOP_KERNELS_X86})
+target_compile_definitions(slop_coder PRIVATE SLOP_KERNELS_X86=${SLOP_KERNELS_X86} ${SLOP_KERNEL_DEFINITIONS})
 target_link_libraries(slop_coder PRIVATE slop_xsimd)
 # No fused multiply-add: an FMA rounds once where a multiply and an add round twice, and not every instruction set has
 # one, so contracting would make the output depend on the instruction set. (MSVC does not contract by default.)
@@ -184,6 +212,20 @@ if(SLOP_BUILD_TESTS)
     target_include_directories(slop_kernel_tests SYSTEM PRIVATE "${doctest_SOURCE_DIR}")
     target_compile_definitions(slop_kernel_tests PRIVATE NOMINMAX)
     add_test(NAME slop_kernel_tests COMMAND slop_kernel_tests)
+
+    # The kernel objects compiled with their own instruction-set flags must share no function compiled above the x86-64
+    # baseline: the linker keeps one copy of such a function for the whole program (cmake/check_kernel_objects.cmake).
+    if(SLOP_KERNEL_OWN_FLAGS)
+        get_filename_component(_slop_compiler_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+        find_program(SLOP_LLVM_NM NAMES llvm-nm HINTS "${_slop_compiler_dir}")
+        find_program(SLOP_LLVM_OBJDUMP NAMES llvm-objdump HINTS "${_slop_compiler_dir}")
+        if(SLOP_LLVM_NM AND SLOP_LLVM_OBJDUMP)
+            add_test(NAME slop_kernel_objects COMMAND "${CMAKE_COMMAND}" "-DNM=${SLOP_LLVM_NM}" "-DOBJDUMP=${SLOP_LLVM_OBJDUMP}"
+                "-DOBJECTS=$<JOIN:$<TARGET_OBJECTS:slop_coder>,|>" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_kernel_objects.cmake")
+        else()
+            message(WARNING "No llvm-nm and llvm-objdump: the test slop_kernel_objects is not run.")
+        endif()
+    endif()
 
     # The public header must compile as plain C++20, with nothing newer and no extensions.
     add_executable(slop_api_cxx20 "tests/api_cxx20.cpp")

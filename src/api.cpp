@@ -137,6 +137,7 @@ namespace slop {
         case Status::UnsupportedPixelType: return "the format does not accept this pixel type";
         case Status::OutputTooSmall: return "output too small";
         case Status::InvalidRange: return "block rows outside the surface";
+        case Status::UnsupportedCpu: return "BC1-BC3 need a CPU with SSE4.2";
         }
         return "unknown status";
     }
@@ -190,6 +191,7 @@ namespace slop {
         const Settings settings = make_settings(options);
         u8* dst = out.data();
         if(format == Format::BC1 || format == Format::BC2 || format == Format::BC3) {
+            if(!color_kernel_available()) { return Status::UnsupportedCpu; }
             encode_color_rows(format, surface, pitch, first_block_row, block_row_count, columns, settings, dst);
             return Status::Ok;
         }

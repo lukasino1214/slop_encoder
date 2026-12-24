@@ -36,6 +36,9 @@ const slop::Status status = slop::encode(slop::Format::BC7, surface, out, {.tier
   - BC1 punch-through: `bc1_alpha_threshold`, and `bc1_allow_three_color`.
   - BC7: `bc7_mode_mask`.
 - Every function is `noexcept`. Errors come back as a `Status`, which `status_text()` turns into words.
+- On x86-64, BC1, BC2 and BC3 need a CPU with SSE4.2: Intel Core i or AMD Bulldozer and newer, and every x86-64 CPU
+  made since about 2013 (Windows 11 24H2 needs it too). On an older one they return `Status::UnsupportedCpu`; the
+  other formats still work.
 - The library never starts threads. For several threads, call `encode_rows()` on bands of block rows. Its output is
   byte-identical to the same part of `encode()`.
 - The library allocates nothing. An encode uses up to about 80 KB of stack.
@@ -65,9 +68,14 @@ The other formats:
 | BC6H | mode 11 only (10-bit endpoints, no deltas), bounding box | same |
 
 How BC1–BC3 colour runs:
-- On SIMD vectors (xsimd), one block per lane: 16 blocks per vector with AVX-512, 8 with AVX2, 4 with SSE2 or NEON.
+- On SIMD vectors (xsimd), one block per lane: 16 blocks per vector with AVX-512, 8 with AVX2, 4 with SSE4.2 or NEON.
   On x86-64 the library has a kernel for each of these and picks the widest one the CPU and OS support, at run
-  time.
+  time. There is no SSE2 kernel: SSE2 lacks the 32-bit multiplies, blends, integer min/max and floor the kernel uses
+  everywhere.
+- With cl.exe, AVX2 is built only with `SLOP_NATIVE` and AVX-512 never. A kernel compiled for a newer CPU than the rest
+  of the library is safe only if the standard library functions its file emits are not (the linker keeps one copy of
+  each for the whole program). Clang can compile those for the baseline (src/bc1_kernel.hpp); cl.exe cannot. The SSE4.2
+  kernel needs no flags with cl.exe. The test `slop_kernel_objects` checks the kernel objects.
 - Balanced and above run as passes over runs of 256 blocks. Each stage packs just the blocks that need it into full
   vectors.
 - Every kernel gives the bytes of a block-at-a-time encoder: no fused multiply-add, exact division, and no
@@ -89,14 +97,14 @@ Requires CMake ≥ 4.0, Ninja, and Clang (clang-cl on Windows), MSVC or GCC. ISP
 ```powershell
 cmake --preset clang-x86_64-windows-msvc
 cmake --build --preset clang-x86_64-windows-msvc-release
-ctest --preset clang-x86_64-windows-msvc-release   # slop_tests, slop_kernel_tests, api_cxx20, slopbench selftest
+ctest --preset clang-x86_64-windows-msvc-release   # slop_tests, slop_kernel_tests, slop_kernel_objects, api_cxx20, slopbench selftest
 ```
 
 Dependencies are fetched with CPM into `.cache/CPM` and pinned to tags or commits.
 
 | Option | Default | Effect |
 |---|---|---|
-| `SLOP_NATIVE` | ON | `-march=native` for everything (ISPC: SSE4/AVX2/AVX-512 with runtime dispatch). OFF: baseline x86-64, and the BC1–BC3 kernels still use AVX2 / AVX-512 where the CPU has them |
+| `SLOP_NATIVE` | ON | `-march=native` for everything (ISPC: SSE4/AVX2/AVX-512 with runtime dispatch). OFF: baseline x86-64, and the BC1–BC3 kernels still use AVX2 / AVX-512 where the CPU has them (not with cl.exe) |
 | `SLOP_BUILD_BENCH` | ON | build slopbench and the references |
 | `SLOP_BUILD_TESTS` | ON | build the unit tests |
 | `SLOP_WITH_<NAME>` | ON | build one reference: `ETCPAK`, `ISPC_TC`, `RGBCX`, `ZAP`, `BASISU_BC7F`, `BC7E` |

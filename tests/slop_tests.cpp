@@ -488,12 +488,12 @@ TEST_CASE("every Status path") {
     CHECK(slop::encode_rows(Format::BC1, s, 1, 1, std::span<u8>{out.data(), 16}) == Status::Ok);
 
     std::set<std::string> texts;
-    for(int i = 0; i <= static_cast<int>(Status::InvalidRange); ++i) {
+    for(int i = 0; i <= static_cast<int>(Status::UnsupportedCpu); ++i) {
         const char* text = slop::status_text(static_cast<Status>(i));
         REQUIRE(text != nullptr);
         texts.insert(text);
     }
-    CHECK(texts.size() == 6);
+    CHECK(texts.size() == 7);
     CHECK(slop::status_text(static_cast<Status>(99)) != nullptr);
 }
 
