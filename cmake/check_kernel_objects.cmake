@@ -1,15 +1,17 @@
-# Checks that the BC1-BC3 kernel objects share no code compiled for a newer CPU than the x86-64 baseline (SSE2).
+# Checks that the kernel objects (BC1-BC3 colour, BC4/BC5 channel) share no code compiled for a newer CPU than the x86-64
+# baseline (SSE2).
 #
-# Each kernel (src/bc1_kernel_<isa>.cpp) is compiled with its own instruction-set flags, and src/bc1.cpp runs it only on
-# a CPU that has them. That is safe only for code that belongs to the kernel. An inline function with external linkage
-# (from a standard header, say) is emitted in every object that uses it, and the linker keeps one copy for the whole
-# program, whichever it likes. If it keeps the AVX-512 copy, every caller of that function crashes on a CPU without
-# AVX-512, wherever the call is. So every external function an ISA object defines, other than its entry point
-# (encode_color_blocks_<isa>), must use only baseline instructions.
+# Each kernel (src/bc1_kernel_<isa>.cpp, src/bc4_kernel_<isa>.cpp) is compiled with its own instruction-set flags, and
+# the library runs it only on a CPU that has them. That is safe only for code that belongs to the kernel. An inline
+# function with external linkage (from a standard header, say) is emitted in every object that uses it, and the linker
+# keeps one copy for the whole program, whichever it likes. If it keeps the AVX-512 copy, every caller of that function
+# crashes on a CPU without AVX-512, wherever the call is. So every external function an ISA object defines, other than
+# its entry points (encode_color_blocks_<isa>, encode_channel_blocks_<isa>, and search_chunk_avx2, which the AVX-512
+# channel kernels call), must use only baseline instructions.
 #
 #   cmake -DNM=<llvm-nm> -DOBJDUMP=<llvm-objdump> "-DOBJECTS=<object>|<object>|..." -P check_kernel_objects.cmake
 #
-# OBJECTS may list every object of the library; only the bc1_kernel_* objects are checked.
+# OBJECTS may list every object of the library; only the bc1_kernel_* and bc4_kernel_* objects are checked.
 
 foreach(var NM OBJDUMP OBJECTS)
     if(NOT DEFINED ${var})
@@ -32,11 +34,11 @@ set(kernels 0)
 set(failures "")
 foreach(object IN LISTS objects)
     get_filename_component(name "${object}" NAME)
-    if(NOT name MATCHES "^bc1_kernel_")
+    if(NOT name MATCHES "^bc[14]_kernel_")
         continue()
     endif()
     math(EXPR kernels "${kernels} + 1")
-    if(name MATCHES "^bc1_kernel_default\\.")
+    if(name MATCHES "^bc[14]_kernel_default\\.")
         continue()  # compiled with the library's own flags
     endif()
 
@@ -45,13 +47,13 @@ foreach(object IN LISTS objects)
     if(NOT result EQUAL 0)
         message(FATAL_ERROR "check_kernel_objects: ${NM} failed on ${object}: ${error}")
     endif()
-    # Code symbols: T (text) or W (weak, ELF). The entry point is the kernel itself.
+    # Code symbols: T (text) or W (weak, ELF). The entry points are the kernel itself.
     set(shared "")
     string(REPLACE "\n" ";" lines "${symbols}")
     foreach(line IN LISTS lines)
         if(line MATCHES "^[0-9a-fA-F ]* [TW] (.+)$")
             set(symbol "${CMAKE_MATCH_1}")
-            if(NOT symbol MATCHES "encode_color_blocks_")
+            if(NOT symbol MATCHES "encode_(color|channel)_blocks_|search_chunk_avx2")
                 list(APPEND shared "${symbol}")
             endif()
         endif()

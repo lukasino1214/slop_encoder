@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common.hpp"
+#include "kernel_isa.hpp"
 
 namespace slop::detail {
     // The single-channel encoder of BC4, both halves of BC5 and BC3's alpha.
@@ -17,12 +18,15 @@ namespace slop::detail {
     //               for blocks with a 0 or max value, also the 6-value mode on the range of the other values (its
     //               palette holds 0 and max exactly).
     //   Fast:       one least-squares pass from the best pair of each mode.
-    //   Balanced:   every pair in a region around the range of the values (bc4.cpp's `regions`) in the 8-value mode;
-    //               for blocks with a 0 or max value, the same in the 6-value mode, also around the range left when the
-    //               smallest or largest other value goes to the fixed 0 / max entry; for the other blocks, only the
-    //               6-value pair of the range (it seldom wins on them); then least squares.
+    //   Balanced:   every pair in a region around the range of the values (bc4_kernel.hpp's `regions`) in the
+    //               8-value mode; for blocks with a 0 or max value, the same in the 6-value mode, also around the range
+    //               left when the smallest or largest other value goes to the fixed 0 / max entry; for the other
+    //               blocks, only the 6-value pair of the range (it seldom wins on them); then least squares.
     //   High:       larger regions, a 6-value region for every block; least squares, then a hill climb of +-1 steps.
     //   Production: larger regions again; least squares and the hill climb.
+    // The work runs on SIMD vectors (src/bc4_kernel.hpp): Realtime, Fast, Balanced's least squares and the final indices
+    // with one block per lane; the region search one block at a time, with the base endpoints of a row of pairs in the
+    // lanes, and High's and Production's least squares and hill climb one block at a time too, with a candidate per lane.
     struct ChannelParams {
         u8 max_value = 255;  // 255: UNORM (and BC3 alpha); 254: SNORM, values stored as v + 127
         bool snorm = false;
@@ -33,21 +37,70 @@ namespace slop::detail {
         return {.max_value = static_cast<u8>(snorm ? 254 : 255), .snorm = snorm, .tier = tier};
     }
 
-    // Channel c of 16 RGBA8 pixels (words with R in the low byte, as load_block_words() reads them) as the encoder's
-    // values: the byte (UNORM), or v + 127 with -128 read as -127 (SNORM). A shift per word, so a few vector operations.
-    inline void channel_values(const u32* pixel16, u32 channel, bool snorm, u8* out16) {
-        const u32 shift = 8 * channel;
-        if(snorm) {
-            // v + 128 (the byte with its top bit flipped), less 1, with -128 and -127 both at 0.
-            for(u32 i = 0; i < 16; ++i) { out16[i] = static_cast<u8>(std::max<u32>(((pixel16[i] >> shift) & 0xFFu) ^ 0x80u, 1) - 1); }
-        } else {
-            for(u32 i = 0; i < 16; ++i) { out16[i] = static_cast<u8>(pixel16[i] >> shift); }
-        }
-    }
+    // The span tables of the kernels' region search, one row per mode and span d = |e0 - e1|. The D3D weights of each
+    // interpolant sum to 65536, so a palette is its base endpoint (e1 in the 8-value mode, e0 in the 6-value mode) plus
+    // offsets that depend on d alone; entry j of a row is the squared distance from u = 255 - j (a pixel value minus
+    // the base, -255..255) to the nearest offset, capped at 255 squared. Lane l of a chunk of bases from c reads pixel
+    // value x at entry 255 - x + c + l, so a row has 511 entries and span_padding more (all ones) for the lanes of a
+    // chunk past the row's last base. Filled on first use (about 560 KB, never freed); thread-safe.
+    inline constexpr u32 span_padding = 33;
+    inline constexpr u32 span_row = 511 + span_padding;
+    [[nodiscard]] constexpr auto span_row_of(bool eight, u32 d) -> u32 { return ((eight ? 256u : 0u) + d) * span_row; }
+    [[nodiscard]] auto span_tables() -> const u16*;
 
-    // Encodes count blocks of one channel as 8-byte BC4 blocks, block b to out + b * stride. values: 16 per block,
-    // row-major, each in [0, params.max_value]. A block's bytes depend only on its own values.
-    void encode_channel_blocks(const u8* values, u32 count, const ChannelParams& params, u8* out, std::size_t stride);
+    // Encodes channel `channel` (0 = R ... 3 = A) of count blocks as 8-byte BC4 blocks, block b to out + b * stride.
+    // pixels: 16 per block, row-major, one u32 per pixel with R in the low byte (count * 16 words), as
+    // load_block_words() reads them. The kernel reads the encoder's values from them (UNORM: the byte; SNORM: v + 127,
+    // with -128 read as -127). It runs on SIMD vectors (src/bc4_kernel.hpp), on the widest instruction set the CPU has
+    // (best_isa()). Every instruction set gives the same bytes, and a block's bytes depend only on its own pixels.
+    // Needs kernels_available().
+    void encode_channel_blocks(const u32* pixels, u32 count, u32 channel, const ChannelParams& params, u8* out, std::size_t stride);
+
+    namespace bc4 {
+        // One kernel, for tests and benchmarks; isa must be available.
+        void encode_channel_blocks_with(Isa isa, const u32* pixels, u32 count, u32 channel, const ChannelParams& params, u8* out, std::size_t stride);
+
+        // The kernels (src/bc4_kernel_<isa>.cpp), each compiled for its instruction set.
+        void encode_channel_blocks_sse42(const u32* pixels, u32 count, u32 channel, const ChannelParams& params, u8* out, std::size_t stride);
+        void encode_channel_blocks_avx2(const u32* pixels, u32 count, u32 channel, const ChannelParams& params, u8* out, std::size_t stride);
+        void encode_channel_blocks_avx512(const u32* pixels, u32 count, u32 channel, const ChannelParams& params, u8* out, std::size_t stride);
+        void encode_channel_blocks_avx512vnni(const u32* pixels, u32 count, u32 channel, const ChannelParams& params, u8* out, std::size_t stride);
+        void encode_channel_blocks_default(const u32* pixels, u32 count, u32 channel, const ChannelParams& params, u8* out, std::size_t stride);
+
+        // The kernels work in chunks of up to `chunk` blocks. A chunk's blocks between their passes: the best pair over
+        // both modes, of the 8-value mode (e0 > e1) and of the 6-value mode (e0 <= e1), each with its error. Plain
+        // arrays: the kernels call no function of a shared type.
+        inline constexpr u32 chunk = 256;
+        struct ChunkState {
+            i32 e0[3][chunk];
+            i32 e1[3][chunk];
+            i32 error[3][chunk];
+        };
+        // The AVX2 kernel's per-block search (Balanced and up; src/bc4_kernel.hpp, Search::run) over a chunk of n
+        // blocks (block b is pixels[16 b ..]), for the blocks whose error is not 0 yet. pass 0: Balanced's regions;
+        // otherwise every stage up to the tier's. The AVX-512 kernels run it for their own: its rows of base endpoints
+        // and its candidate sets are short, and a 512-bit vector only half used costs as much as a full one.
+        void search_chunk_avx2(const u32* pixels, u32 n, u32 channel, const ChannelParams& params, const u16* spans, ChunkState& state, u32 pass);
+
+#if defined(SLOP_KERNEL_PROFILE)
+        // Benchmarks only (CMake option SLOP_KERNEL_PROFILE): time-stamp counter cycles spent in each stage of the
+        // kernels, summed over every call since the caller last zeroed profile_cycles. Not thread-safe.
+        enum Stage : u32 {
+            stage_load,  // the pixels, in every block-parallel pass
+            stage_realtime,
+            stage_fast,
+            stage_regions,     // the search's regions, per block
+            stage_refine,      // the search's least squares, block-parallel
+            stage_hill_climb,  // the search's hill climb, per block
+            stage_store,
+            // Work inside the stages above (also counted there).
+            stage_in_scan,
+            stage_count,
+        };
+        extern u64 profile_cycles[stage_count];
+        [[nodiscard]] auto stage_name(u32 stage) -> const char*;
+#endif
+    }
 
     // BC2's explicit alpha: 4 bits per pixel, each rounded to the nearest of the 16 levels.
     void encode_bc2_alpha(const u32* pixel16, u8* out8);

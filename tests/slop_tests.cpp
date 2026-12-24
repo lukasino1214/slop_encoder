@@ -15,6 +15,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <set>
@@ -457,8 +458,17 @@ namespace {
                 break;
             }
             default: {
-                const std::array<int, 8> palette = bc4_palette(endpoint_byte(rng, sign), endpoint_byte(rng, sign), sign);
-                for(u8& x : v) { x = clamp(palette[static_cast<u32>(rng.range(0, 7))] + rng.range(-1, 1)); }
+                // One draw per statement, as compilers evaluate a call's arguments and an operator's operands in
+                // different orders. This is the order clang-cl used when these draws shared one expression (the second
+                // endpoint first); the golden hashes and the margins below were measured on those blocks.
+                const u8 e1 = endpoint_byte(rng, sign);
+                const u8 e0 = endpoint_byte(rng, sign);
+                const std::array<int, 8> palette = bc4_palette(e0, e1, sign);
+                for(u8& x : v) {
+                    const int entry = palette[static_cast<u32>(rng.range(0, 7))];
+                    const int noise = rng.range(-1, 1);
+                    x = clamp(entry + noise);
+                }
                 break;
             }
             }
@@ -1504,4 +1514,88 @@ TEST_CASE("BC4: each tier comes within its margin of the best endpoints, over ev
             }
         }
     }
+}
+
+namespace {
+    // FNV-1a, 64 bits.
+    auto fnv1a(const std::vector<u8>& bytes, u64 h = 0xcbf29ce484222325ull) -> u64 {
+        for(const u8 b : bytes) { h = (h ^ b) * 0x100000001b3ull; }
+        return h;
+    }
+
+    // The output of version 0.4.0 (the scalar channel encoder, before the SIMD kernels) on the images of the test
+    // below, per format and tier. For BC3 only the alpha halves count (the colour is the BC1 kernel's, locked in
+    // slop_kernel_tests). Every change to the channel encoder must keep these.
+    struct ChannelGolden {
+        const char* config;
+        u64 hash;
+    };
+    constexpr ChannelGolden channel_golden[] = {
+        {"BC4_UNORM realtime", 0x09ff7a1a7dc410e6ull},
+        {"BC4_UNORM fast", 0x64a1b60706b55ff1ull},
+        {"BC4_UNORM balanced", 0x844a33ca6958da1dull},
+        {"BC4_UNORM high", 0x53448851ab7dc766ull},
+        {"BC4_UNORM production", 0xf511a7ace13f5621ull},
+        {"BC5_UNORM realtime", 0x5ca5989c78926869ull},
+        {"BC5_UNORM fast", 0x2ac9841aa6244240ull},
+        {"BC5_UNORM balanced", 0x63bc9f3a14137246ull},
+        {"BC5_UNORM high", 0xf37bbd05ebc72562ull},
+        {"BC5_UNORM production", 0x58f2733ec8b96276ull},
+        {"BC3 alpha realtime", 0x20d5fcc7daf83f54ull},
+        {"BC3 alpha fast", 0x480e0cb50f5f462full},
+        {"BC3 alpha balanced", 0x76545d63cceb4020ull},
+        {"BC3 alpha high", 0x2c261cae71511f0dull},
+        {"BC3 alpha production", 0xcbe9832e880ad35aull},
+        {"BC4_SNORM realtime", 0x93e8f07ef58a5a6cull},
+        {"BC4_SNORM fast", 0x6107d44212002510ull},
+        {"BC4_SNORM balanced", 0x4032906780dd9bfbull},
+        {"BC4_SNORM high", 0x87314a0f8669cc03ull},
+        {"BC4_SNORM production", 0x6fe0f1a12312a136ull},
+        {"BC5_SNORM realtime", 0x4b4f6022f2a0946eull},
+        {"BC5_SNORM fast", 0xe8e83e68cc8a8cebull},
+        {"BC5_SNORM balanced", 0xa68b6f095594ab28ull},
+        {"BC5_SNORM high", 0x07adf46ad1cf449cull},
+        {"BC5_SNORM production", 0xb6f3f20c8fcbc4ecull},
+    };
+}
+
+TEST_CASE("BC4, BC5 and BC3 alpha: the bytes are those of version 0.4.0") {
+    std::string missing;
+    for(const bool sign : {false, true}) {
+        Lcg rng{31};
+        // A smooth image with partial edge blocks, and 1024 blocks of every kind varied_blocks makes.
+        const std::vector<Image> images = {make_ldr(70, 46, sign ? PixelType::RGBA8_SNORM : PixelType::RGBA8_UNORM, 0, 0, 5),
+            make_channel_image(varied_blocks(rng, sign, 1024), sign)};
+        for(const ChannelCase& cc : channel_cases) {
+            if(is_signed(cc.format) != sign) { continue; }
+            for(const Tier tier : slop::all_tiers) {
+                u64 h = 0xcbf29ce484222325ull;
+                for(const Image& image : images) {
+                    std::vector<u8> bytes = encode(cc.format, image, {.tier = tier});
+                    if(cc.format == Format::BC3) {
+                        std::vector<u8> alpha;
+                        for(std::size_t b = 0; b < bytes.size(); b += 16) { alpha.insert(alpha.end(), bytes.begin() + static_cast<std::ptrdiff_t>(b), bytes.begin() + static_cast<std::ptrdiff_t>(b + 8)); }
+                        bytes = alpha;
+                    }
+                    h = fnv1a(bytes, h);
+                }
+                const std::string name = format_name(cc.format) + (cc.format == Format::BC3 ? " alpha " : " ") + slop::tier_name(tier);
+                const ChannelGolden* found = nullptr;
+                for(const ChannelGolden& g : channel_golden) {
+                    if(name == g.config) { found = &g; }
+                }
+                char line[96];
+                std::snprintf(line, sizeof line, "        {\"%s\", 0x%016llxull},\n", name.c_str(), static_cast<unsigned long long>(h));
+                if(found == nullptr) {
+                    missing += line;
+                    continue;
+                }
+                CAPTURE(name);
+                CHECK(found->hash == h);
+            }
+        }
+    }
+    // A configuration without a golden hash: the lines to add (from the 0.4.0 encoder only).
+    INFO("missing golden hashes:\n" << missing);
+    CHECK(missing.empty());
 }

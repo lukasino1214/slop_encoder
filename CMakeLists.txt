@@ -12,7 +12,7 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 option(SLOP_NATIVE "Compile with -march=native" ON)
 option(SLOP_BUILD_BENCH "Build slopbench, the benchmark harness, and its reference encoders" ON)
 option(SLOP_BUILD_TESTS "Build the library's unit tests" ON)
-option(SLOP_KERNEL_PROFILE "Count time-stamp cycles per stage of the BC1-BC3 colour kernels (for slopbench kernels; slower)" OFF)
+option(SLOP_KERNEL_PROFILE "Count time-stamp cycles per stage of the BC1-BC5 kernels (for slopbench kernels; slower)" OFF)
 
 # ---- Code generation -------------------------------------------------------
 # Applied to every target from here on (the library, the harness and every reference encoder), so all encoders are
@@ -49,10 +49,12 @@ endfunction()
 # No allocation, no threads: <slop/bc.hpp> is the whole interface. The one dependency, xsimd, is private.
 include(cmake/xsimd.cmake)
 
-# The BC1-BC3 colour encoder is one kernel (src/bc1_kernel.hpp) compiled once per instruction set; src/bc1.cpp picks
-# the widest one the CPU supports at run time. Every instruction set gives the same bytes. On x86-64 the kernels are
-# SSE4.2, AVX2 and AVX-512 (a CPU without SSE4.2 gets Status::UnsupportedCpu for BC1-BC3); elsewhere there is one, for
-# the compiler's default instruction set.
+# The BC1-BC3 colour encoder and the BC4/BC5 channel encoder (also BC3's alpha) are each one kernel (src/bc1_kernel.hpp,
+# src/bc4_kernel.hpp) compiled once per instruction set; src/kernel_isa.cpp picks the widest one the CPU supports at run
+# time. Every instruction set gives the same bytes. On x86-64 the kernels are SSE4.2, AVX2, AVX-512 and AVX-512 VNNI (a
+# CPU without SSE4.2 gets Status::UnsupportedCpu for BC1-BC5); elsewhere there is one, for the compiler's default
+# instruction set.
+set(SLOP_KERNELS bc1 bc4)
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x64)$")
     set(SLOP_KERNELS_X86 1)
     if(MSVC AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
@@ -65,7 +67,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x64)$")
         if(SLOP_NATIVE)
             list(APPEND SLOP_KERNEL_ISAS avx2)
         else()
-            set_source_files_properties("src/bc1_kernel_sse42.cpp" PROPERTIES COMPILE_DEFINITIONS "__SSE4_1__;__SSE4_2__")
+            foreach(kernel ${SLOP_KERNELS})
+                set_source_files_properties("src/${kernel}_kernel_sse42.cpp" PROPERTIES COMPILE_DEFINITIONS "__SSE4_1__;__SSE4_2__")
+            endforeach()
         endif()
         set(SLOP_KERNEL_OWN_FLAGS OFF)
     else()
@@ -79,7 +83,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x64)$")
             if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")  # clang-cl, which has no /arch:SSE4.2
                 list(TRANSFORM _slop_flags_${isa} PREPEND "/clang:")
             endif()
-            set_source_files_properties("src/bc1_kernel_${isa}.cpp" PROPERTIES COMPILE_OPTIONS "${_slop_flags_${isa}}")
+            foreach(kernel ${SLOP_KERNELS})
+                set_source_files_properties("src/${kernel}_kernel_${isa}.cpp" PROPERTIES COMPILE_OPTIONS "${_slop_flags_${isa}}")
+            endforeach()
         endforeach()
     endif()
 else()
@@ -87,13 +93,15 @@ else()
     set(SLOP_KERNEL_ISAS default)
     set(SLOP_KERNEL_OWN_FLAGS OFF)
 endif()
-# SLOP_KERNEL_<ISA> tells src/bc1.cpp which kernels the build has.
+# SLOP_KERNEL_<ISA> tells src/kernel_isa.cpp and the encoders which kernels the build has.
 set(SLOP_KERNEL_SOURCES "")
 set(SLOP_KERNEL_DEFINITIONS "")
 foreach(isa sse42 avx2 avx512 avx512vnni default)
     string(TOUPPER "${isa}" _slop_isa)
     if(isa IN_LIST SLOP_KERNEL_ISAS)
-        list(APPEND SLOP_KERNEL_SOURCES "src/bc1_kernel_${isa}.cpp")
+        foreach(kernel ${SLOP_KERNELS})
+            list(APPEND SLOP_KERNEL_SOURCES "src/${kernel}_kernel_${isa}.cpp")
+        endforeach()
         list(APPEND SLOP_KERNEL_DEFINITIONS "SLOP_KERNEL_${_slop_isa}=1")
     else()
         list(APPEND SLOP_KERNEL_DEFINITIONS "SLOP_KERNEL_${_slop_isa}=0")
@@ -102,6 +110,7 @@ endforeach()
 
 add_library(slop_coder STATIC
     "src/api.cpp"
+    "src/kernel_isa.cpp"
     "src/bc1.cpp"
     ${SLOP_KERNEL_SOURCES}
     "src/bc4.cpp"
@@ -158,7 +167,8 @@ if(SLOP_BUILD_BENCH)
         "bench/run/kernels.cpp"
         ${SLOP_REFERENCE_SOURCES}
     )
-    # slopbench kernels calls the library's internal kernel entry points (src/bc1.hpp), like slop_kernel_tests.
+    # slopbench kernels calls the library's internal kernel entry points (src/bc1.hpp, src/bc4.hpp), like
+    # slop_kernel_tests.
     set_source_files_properties("bench/run/kernels.cpp" PROPERTIES INCLUDE_DIRECTORIES "${PROJECT_SOURCE_DIR}/src")
     target_precompile_headers(slopbench PRIVATE "bench/pch.hpp")
     set_project_warnings(slopbench)
@@ -210,8 +220,8 @@ if(SLOP_BUILD_TESTS)
     target_compile_definitions(slop_tests PRIVATE NOMINMAX)
     add_test(NAME slop_tests COMMAND slop_tests)
 
-    # The colour kernels through the library's internal entry points (src/bc1.hpp): every instruction set the CPU
-    # has must give the same bytes, whatever the other blocks of a call.
+    # The BC1-BC3 colour and BC4/BC5 channel kernels through the library's internal entry points (src/bc1.hpp,
+    # src/bc4.hpp): every instruction set the CPU has must give the same bytes, whatever the other blocks of a call.
     add_executable(slop_kernel_tests "tests/kernel_tests.cpp")
     set_project_warnings(slop_kernel_tests)
     slop_use_cxx26(slop_kernel_tests)

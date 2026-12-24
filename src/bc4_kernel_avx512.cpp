@@ -1,0 +1,12 @@
+// The BC4/BC5 channel kernel for AVX-512 (F, CD, BW, DQ and VL; compiled with that code generation, see CMakeLists.txt).
+#include "bc4_kernel.hpp"
+
+#if !XSIMD_WITH_AVX512BW
+    #error "bc4_kernel_avx512.cpp needs AVX-512 BW code generation"
+#endif
+
+namespace slop::detail::bc4 {
+    void encode_channel_blocks_avx512(const u32* pixels, u32 count, u32 channel, const ChannelParams& params, u8* out, std::size_t stride) {
+        encode_channel_blocks_on<xsimd::avx512bw>(pixels, count, channel, params, out, stride);
+    }
+}

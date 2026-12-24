@@ -69,7 +69,8 @@ namespace slop {
 
         // BC1, BC2 and BC3: the blocks of rows first_row .. first_row + rows - 1 in raster order, in runs of up to
         // color_run blocks, so the colour kernel fills its vectors (one block per lane) and can pack the blocks that
-        // need its slower stages together. BC2's alpha is encoded block by block, BC3's once per run.
+        // need its slower stages together. BC2's alpha is encoded block by block, BC3's once per run, by the channel
+        // kernel from the same pixels.
         constexpr u32 color_run = 256;
 
         void encode_color_rows(Format format, const Surface& surface, std::size_t pitch, u32 first_row, u32 rows, u32 columns, const Settings& settings, u8* out) {
@@ -77,8 +78,7 @@ namespace slop {
             const std::size_t block_bytes = alpha ? 16 : 8;
             const std::size_t total = static_cast<std::size_t>(rows) * columns;
             const ChannelParams alpha_params = make_channel_params(settings.tier, false);
-            std::array<u32, color_run * 16> pixels;      // 16 KB
-            std::array<u8, color_run * 16> alpha_values;  // 4 KB
+            std::array<u32, color_run * 16> pixels;  // 16 KB
             u32 bx = 0;
             u32 by = first_row;
             BlockRowWords source(surface, pitch, by);
@@ -88,22 +88,18 @@ namespace slop {
                 for(u32 b = 0; b < count; ++b) {
                     u32* block = &pixels[b * 16];
                     source.load(bx, block);
-                    if(format == Format::BC2) {
-                        encode_bc2_alpha(block, dst + b * block_bytes);
-                    } else if(format == Format::BC3) {
-                        channel_values(block, 3, false, &alpha_values[b * 16]);
-                    }
+                    if(format == Format::BC2) { encode_bc2_alpha(block, dst + b * block_bytes); }
                     if(++bx == columns) {
                         bx = 0;
                         source = BlockRowWords(surface, pitch, ++by);
                     }
                 }
-                if(format == Format::BC3) { encode_channel_blocks(alpha_values.data(), count, alpha_params, dst, block_bytes); }
+                if(format == Format::BC3) { encode_channel_blocks(pixels.data(), count, 3, alpha_params, dst, block_bytes); }
                 encode_color_blocks(pixels.data(), count, settings, alpha, alpha ? dst + 8 : dst, block_bytes);
             }
         }
 
-        // BC4 and BC5: the same raster order and runs, one call of the channel encoder per run and channel (BC5's R
+        // BC4 and BC5: the same raster order and runs, one call of the channel kernel per run and channel (BC5's R
         // block first in each 16 bytes, then G).
         constexpr u32 channel_run = 256;
 
@@ -113,8 +109,7 @@ namespace slop {
             const std::size_t block_bytes = two ? 16 : 8;
             const std::size_t total = static_cast<std::size_t>(rows) * columns;
             const ChannelParams params = make_channel_params(settings.tier, snorm);
-            std::array<u8, channel_run * 16> red;    // 4 KB
-            std::array<u8, channel_run * 16> green;  // 4 KB
+            std::array<u32, channel_run * 16> pixels;  // 16 KB
             u32 bx = 0;
             u32 by = first_row;
             BlockRowWords source(surface, pitch, by);
@@ -122,17 +117,14 @@ namespace slop {
                 const auto count = static_cast<u32>(total - start < channel_run ? total - start : channel_run);
                 u8* dst = out + start * block_bytes;
                 for(u32 b = 0; b < count; ++b) {
-                    std::array<u32, 16> block;
-                    source.load(bx, block.data());
-                    channel_values(block.data(), 0, snorm, &red[b * 16]);
-                    if(two) { channel_values(block.data(), 1, snorm, &green[b * 16]); }
+                    source.load(bx, &pixels[b * 16]);
                     if(++bx == columns) {
                         bx = 0;
                         source = BlockRowWords(surface, pitch, ++by);
                     }
                 }
-                encode_channel_blocks(red.data(), count, params, dst, block_bytes);
-                if(two) { encode_channel_blocks(green.data(), count, params, dst + 8, block_bytes); }
+                encode_channel_blocks(pixels.data(), count, 0, params, dst, block_bytes);
+                if(two) { encode_channel_blocks(pixels.data(), count, 1, params, dst + 8, block_bytes); }
             }
         }
 
@@ -170,7 +162,7 @@ namespace slop {
         case Status::UnsupportedPixelType: return "the format does not accept this pixel type";
         case Status::OutputTooSmall: return "output too small";
         case Status::InvalidRange: return "block rows outside the surface";
-        case Status::UnsupportedCpu: return "BC1-BC3 need a CPU with SSE4.2";
+        case Status::UnsupportedCpu: return "BC1-BC5 need a CPU with SSE4.2";
         }
         return "unknown status";
     }
@@ -224,11 +216,12 @@ namespace slop {
         const Settings settings = make_settings(options);
         u8* dst = out.data();
         if(format == Format::BC1 || format == Format::BC2 || format == Format::BC3) {
-            if(!color_kernel_available()) { return Status::UnsupportedCpu; }
+            if(!kernels_available()) { return Status::UnsupportedCpu; }
             encode_color_rows(format, surface, pitch, first_block_row, block_row_count, columns, settings, dst);
             return Status::Ok;
         }
         if(format == Format::BC4_UNORM || format == Format::BC4_SNORM || format == Format::BC5_UNORM || format == Format::BC5_SNORM) {
+            if(!kernels_available()) { return Status::UnsupportedCpu; }
             encode_channel_rows(format, surface, pitch, first_block_row, block_row_count, columns, settings, dst);
             return Status::Ok;
         }
