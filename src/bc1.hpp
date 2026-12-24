@@ -32,6 +32,11 @@ namespace slop::detail {
         struct KernelParams {
             f32 w[3] = {};      // error weight per channel
             f32 scale[3] = {};  // their square roots
+            // The weights are integers 0..16 with a sum of at most 16. The weighted error of a block is then an integer
+            // below 2^24 (16 pixels * 16 * 255^2), which the floats of the error hold exactly: the kernels may compute it
+            // with integers and get the same bits.
+            bool integer_weights = false;
+            i32 iw[3] = {};  // the weights as integers, when integer_weights
             Tier tier = Tier::Realtime;
             bool four_color_only = false;
             bool allow_three_color = true;
@@ -41,7 +46,7 @@ namespace slop::detail {
         // The instruction sets with a kernel. Default is the only one off x86-64: the compiler's own instruction set.
         // SSE4.2 is the lowest on x86-64: SSE2 lacks the 32-bit multiplies, blends, integer min/max and floor the kernel
         // uses everywhere, and emulates each with several instructions.
-        enum class Isa : u8 { Sse42, Avx2, Avx512, Default };
+        enum class Isa : u8 { Sse42, Avx2, Avx512, Avx512Vnni, Default };
 
         [[nodiscard]] auto isa_name(Isa isa) -> const char*;
         // Whether this build has a kernel for isa and the CPU (and OS) can run it.
@@ -57,6 +62,39 @@ namespace slop::detail {
         void encode_color_blocks_sse42(const u32* pixels, u32 count, const KernelParams& params, u8* out, std::size_t stride);
         void encode_color_blocks_avx2(const u32* pixels, u32 count, const KernelParams& params, u8* out, std::size_t stride);
         void encode_color_blocks_avx512(const u32* pixels, u32 count, const KernelParams& params, u8* out, std::size_t stride);
+        void encode_color_blocks_avx512vnni(const u32* pixels, u32 count, const KernelParams& params, u8* out, std::size_t stride);
         void encode_color_blocks_default(const u32* pixels, u32 count, const KernelParams& params, u8* out, std::size_t stride);
+
+#if defined(SLOP_KERNEL_PROFILE)
+        // Benchmarks only (CMake option SLOP_KERNEL_PROFILE): time-stamp counter cycles spent in each stage of the
+        // kernels, summed over every call since the caller last zeroed profile_cycles. Not thread-safe.
+        enum Stage : u32 {
+            stage_load,  // the kernel's pixels and masks, in every pass
+            stage_realtime,
+            stage_fast,
+            stage_balanced_front,
+            stage_points,  // the first pass's points (later passes build theirs inside their stage)
+            stage_cluster4,
+            stage_cluster3,
+            stage_high4,
+            stage_high3,
+            stage_production4,
+            stage_production3_single,
+            stage_production3_rounds,
+            stage_hill_climb,
+            stage_save_restore,  // State between passes
+            stage_store,
+            // Work inside the stages above (also counted there).
+            stage_in_evaluate,
+            stage_in_fit,
+            stage_in_build_points,
+            stage_in_sort_points,
+            stage_in_prefix,
+            stage_in_score,
+            stage_count,
+        };
+        extern u64 profile_cycles[stage_count];
+        [[nodiscard]] auto stage_name(u32 stage) -> const char*;
+#endif
     }
 }

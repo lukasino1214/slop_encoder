@@ -85,18 +85,38 @@ The other formats:
 
 How BC1–BC3 colour runs:
 - On SIMD vectors (xsimd), one block per lane: 16 blocks per vector with AVX-512, 8 with AVX2, 4 with SSE4.2 or NEON.
-  On x86-64 the library has a kernel for each of these and picks the widest one the CPU and OS support, at run
-  time. There is no SSE2 kernel: SSE2 lacks the 32-bit multiplies, blends, integer min/max and floor the kernel uses
-  everywhere.
-- With cl.exe, AVX2 is built only with `SLOP_NATIVE` and AVX-512 never. A kernel compiled for a newer CPU than the rest
-  of the library is safe only if the standard library functions its file emits are not (the linker keeps one copy of
-  each for the whole program). Clang can compile those for the baseline (src/bc1_kernel.hpp); cl.exe cannot. The SSE4.2
-  kernel needs no flags with cl.exe. The test `slop_kernel_objects` checks the kernel objects.
+  On x86-64 the library has a kernel for each of these, plus AVX-512 with VNNI, and picks the widest one the CPU and
+  OS support, at run time. There is no SSE2 kernel: SSE2 lacks the 32-bit multiplies, blends, integer min/max and
+  floor the kernel uses everywhere.
+- With integer channel weights of at most 16 in all (the uniform metric is 1, 1, 1), index selection computes the
+  error with 16-bit integer multiply-adds: `pmaddwd`, `vpdpwssd` with VNNI, `smull` pairs on NEON. Every value is an
+  integer below 2^24, so the result equals the float error exactly. The other weights use the float path.
+- With cl.exe, AVX2 is built only with `SLOP_NATIVE` and AVX-512 (with or without VNNI) never. A kernel compiled for
+  a newer CPU than the rest of the library is safe only if the standard library functions its file emits are not (the
+  linker keeps one copy of each for the whole program). Clang can compile those for the baseline
+  (src/bc1_kernel.hpp); cl.exe cannot. The SSE4.2 kernel needs no flags with cl.exe. The test `slop_kernel_objects`
+  checks the kernel objects.
 - Balanced and above run as passes over runs of 256 blocks. Each stage packs just the blocks that need it into full
   vectors.
 - Every kernel gives the bytes of a block-at-a-time encoder: no fused multiply-add, exact division, and no
   arithmetic across lanes. The output is that of 0.2.0's scalar encoder built without floating-point contraction.
   0.2.0 builds let the compiler fuse multiply-adds, which changes a few blocks.
+
+Speed of the BC1 kernels, in Mpix/s, with 0.3.0 in brackets (the same bytes):
+- Measured with `slopbench kernels` on the BC1 blocks of `assets_quick` (15.3 Mpix).
+- One thread on a Ryzen 9 7950X (Zen 4), best of two runs. The uniform metric is the default.
+
+| Tier | SSE4.2 | AVX2 | AVX-512 | AVX-512 VNNI |
+|---|---|---|---|---|
+| Realtime | 202 (157) | 387 (259) | 424 (304) | 425 |
+| Fast | 115 (86) | 217 (149) | 255 (185) | 260 |
+| Balanced | 21.6 (18.4) | 36.7 (30.3) | 49.5 (39.8) | 50.1 |
+| High | 5.34 (5.12) | 8.46 (7.76) | 13.9 (12.7) | 14.1 |
+| Production | 2.28 (2.15) | 3.35 (3.11) | 5.61 (4.94) | 5.71 |
+| Realtime, perceptual | 168 (154) | 325 (258) | 364 (308) | 359 |
+| Production, perceptual | 2.12 (2.09) | 3.33 (3.00) | 5.63 (5.02) | 5.61 |
+
+The perceptual metric keeps the float error, so it gains less.
 
 The rules for every format:
 - Index selection always minimises the weighted error against the decoder's exact rounding (bcdec / D3D).
@@ -125,6 +145,7 @@ Dependencies are fetched with CPM into `.cache/CPM` and pinned to tags or commit
 | `SLOP_BUILD_TESTS` | ON | build the unit tests |
 | `SLOP_WITH_<NAME>` | ON | build one reference: `ETCPAK`, `ISPC_TC`, `RGBCX`, `ZAP`, `BASISU_BC7F`, `BC7E` |
 | `SLOP_ISPC_TARGETS` | see deps.cmake | ISPC instruction sets |
+| `SLOP_KERNEL_PROFILE` | OFF | count time-stamp cycles per stage of the BC1–BC3 kernels, printed by `slopbench kernels` (slower) |
 
 The library target is `slop_coder`, with the alias `slop::coder`.
 
@@ -161,6 +182,7 @@ $sb = "build/clang-x86_64-windows-msvc/Release/slopbench.exe"
 & $sb run --assets assets_quick --skip-metrics flip,msssim     # quick iteration
 python tools/summarize.py                    # newest results/*.csv as a table, with the Pareto front marked
 python tools/summarize.py results/<run>.csv ../benchmark_texture/result.csv   # with texbench's results, one front
+& $sb kernels --assets assets_quick          # BC1-BC3 colour kernels: Mpix/s per instruction set and tier
 ```
 
 - Every encode runs on one pinned thread and is timed for at least 1 s and 5 runs. The median is reported.
@@ -173,6 +195,8 @@ python tools/summarize.py results/<run>.csv ../benchmark_texture/result.csv   # 
 - `--resume latest` continues an interrupted run.
 - `--dump-dir` writes each result's `.dds`, the decoded `.png` and a FLIP error map.
 - Every encoder's output is decoded by bcdec, so no encoder grades itself.
+- `kernels` times only the BC1–BC3 colour kernels, on the blocks of the corpus's LDR images, for every instruction
+  set the CPU has. It prints a hash of each output and fails if two instruction sets give different bytes.
 
 Metrics, per result, in `results/<timestamp>.csv`:
 - **Speed**:

@@ -12,6 +12,7 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 option(SLOP_NATIVE "Compile with -march=native" ON)
 option(SLOP_BUILD_BENCH "Build slopbench, the benchmark harness, and its reference encoders" ON)
 option(SLOP_BUILD_TESTS "Build the library's unit tests" ON)
+option(SLOP_KERNEL_PROFILE "Count time-stamp cycles per stage of the BC1-BC3 colour kernels (for slopbench kernels; slower)" OFF)
 
 # ---- Code generation -------------------------------------------------------
 # Applied to every target from here on (the library, the harness and every reference encoder), so all encoders are
@@ -68,12 +69,13 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x64)$")
         endif()
         set(SLOP_KERNEL_OWN_FLAGS OFF)
     else()
-        set(SLOP_KERNEL_ISAS sse42 avx2 avx512)
+        set(SLOP_KERNEL_ISAS sse42 avx2 avx512 avx512vnni)
         set(SLOP_KERNEL_OWN_FLAGS ON)
         set(_slop_flags_sse42 -msse4.2)
         set(_slop_flags_avx2 -mavx2)
         set(_slop_flags_avx512 -mavx512f -mavx512cd -mavx512bw -mavx512dq -mavx512vl)
-        foreach(isa sse42 avx2 avx512)
+        set(_slop_flags_avx512vnni ${_slop_flags_avx512} -mavx512vnni)
+        foreach(isa sse42 avx2 avx512 avx512vnni)
             if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")  # clang-cl, which has no /arch:SSE4.2
                 list(TRANSFORM _slop_flags_${isa} PREPEND "/clang:")
             endif()
@@ -88,7 +90,7 @@ endif()
 # SLOP_KERNEL_<ISA> tells src/bc1.cpp which kernels the build has.
 set(SLOP_KERNEL_SOURCES "")
 set(SLOP_KERNEL_DEFINITIONS "")
-foreach(isa sse42 avx2 avx512 default)
+foreach(isa sse42 avx2 avx512 avx512vnni default)
     string(TOUPPER "${isa}" _slop_isa)
     if(isa IN_LIST SLOP_KERNEL_ISAS)
         list(APPEND SLOP_KERNEL_SOURCES "src/bc1_kernel_${isa}.cpp")
@@ -111,6 +113,9 @@ target_include_directories(slop_coder PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE
 target_compile_features(slop_coder PUBLIC cxx_std_20)
 target_compile_definitions(slop_coder PRIVATE SLOP_KERNELS_X86=${SLOP_KERNELS_X86} ${SLOP_KERNEL_DEFINITIONS})
 target_link_libraries(slop_coder PRIVATE slop_xsimd)
+if(SLOP_KERNEL_PROFILE)
+    target_compile_definitions(slop_coder PUBLIC "$<BUILD_INTERFACE:SLOP_KERNEL_PROFILE=1>")
+endif()
 # No fused multiply-add: an FMA rounds once where a multiply and an add round twice, and not every instruction set has
 # one, so contracting would make the output depend on the instruction set. (MSVC does not contract by default.)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
@@ -150,8 +155,11 @@ if(SLOP_BUILD_BENCH)
         "bench/run/dashboard.cpp"
         "bench/run/report.cpp"
         "bench/run/selftest.cpp"
+        "bench/run/kernels.cpp"
         ${SLOP_REFERENCE_SOURCES}
     )
+    # slopbench kernels calls the library's internal kernel entry points (src/bc1.hpp), like slop_kernel_tests.
+    set_source_files_properties("bench/run/kernels.cpp" PROPERTIES INCLUDE_DIRECTORIES "${PROJECT_SOURCE_DIR}/src")
     target_precompile_headers(slopbench PRIVATE "bench/pch.hpp")
     set_project_warnings(slopbench)
     slop_use_cxx26(slopbench)

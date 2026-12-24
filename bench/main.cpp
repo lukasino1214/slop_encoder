@@ -1,4 +1,5 @@
 #include <run/corpus.hpp>
+#include <run/kernels.hpp>
 #include <run/parallel.hpp>
 #include <run/report.hpp>
 #include <run/runner.hpp>
@@ -463,10 +464,10 @@ auto main(int argc, char** argv) -> i32 {
 #endif
     try {
         cxxopts::Options parser("slopbench", "Single-threaded CPU benchmark of the slop BCn encoder against reference encoders: speed and quality (PSNR, SSIM, MS-SSIM, worst blocks, FLIP, CIEDE2000, angular error)");
-        parser.positional_help("<run|list|corpus|selftest>");
+        parser.positional_help("<run|list|corpus|selftest|kernels>");
         // clang-format off
         parser.add_options()
-            ("command", "run, list, corpus (decode and describe every image) or selftest", cxxopts::value<std::string>()->default_value("list"), "<command>")
+            ("command", "run, list, corpus (decode and describe every image), selftest, or kernels (the BC1-BC3 colour kernels of every instruction set on the corpus blocks)", cxxopts::value<std::string>()->default_value("list"), "<command>")
             ("assets", "Corpus folder with one subfolder per category", cxxopts::value<std::string>(), "<folder>")
             ("encoders", "Comma-separated encoders (default: all)", cxxopts::value<std::string>(), "<list>")
             ("presets", "Comma-separated presets (default: every preset of each encoder)", cxxopts::value<std::string>(), "<list>")
@@ -487,6 +488,9 @@ auto main(int argc, char** argv) -> i32 {
             ("skip-metrics", "Comma-separated metrics not to compute, for quick runs: ssim,msssim,blocks,flip,deltae", cxxopts::value<std::string>(), "<list>")
             ("flip-ppd", "FLIP observer pixels per degree (0: FLIP's default, about 67)", cxxopts::value<f32>()->default_value("0"), "<ppd>")
             ("bad-block-db", "A 4x4 block below this PSNR counts toward bad_block_share", cxxopts::value<f64>()->default_value("30"), "<dB>")
+            ("isas", "kernels: comma-separated instruction sets (default: every available one)", cxxopts::value<std::string>(), "<list>")
+            ("tiers", "kernels: comma-separated tiers (default: all)", cxxopts::value<std::string>(), "<list>")
+            ("modes", "kernels: comma-separated block sets: bc1, bc3, bc1a (BC1 with alpha threshold 128 on the alpha images) (default: bc1,bc3)", cxxopts::value<std::string>(), "<list>")
             ("h,help", "Print usage");
         // clang-format on
         parser.parse_positional({"command"});
@@ -513,6 +517,25 @@ auto main(int argc, char** argv) -> i32 {
         if(command == "selftest") { return run_selftest() == 0 ? 0 : 1; }
         if(command == "corpus") { return command_corpus(assets); }
         if(command == "run") { return command_run(result, assets, args); }
+        if(command == "kernels") {
+            KernelBenchOptions options;
+            options.assets = assets;
+            if(result.count("categories") > 0) { options.categories = split_list(result["categories"].as<std::string>()); }
+            if(result.count("filter") > 0) { options.filter = std::regex{result["filter"].as<std::string>(), std::regex::icase}; }
+            options.max_pixels = result["max-pixels"].as<u64>();
+            if(result.count("isas") > 0) { options.isas = split_list(result["isas"].as<std::string>()); }
+            if(result.count("tiers") > 0) { options.tiers = split_list(result["tiers"].as<std::string>()); }
+            if(result.count("modes") > 0) { options.modes = split_list(result["modes"].as<std::string>()); }
+            if(result.count("weighting") > 0) {
+                const auto weightings = split_list(result["weighting"].as<std::string>());
+                options.uniform = std::ranges::find(weightings, "uniform") != weightings.end();
+                options.perceptual = std::ranges::find(weightings, "perceptual") != weightings.end();
+            }
+            if(result.count("min-runs") > 0) { options.min_runs = result["min-runs"].as<u32>(); }
+            if(result.count("min-time") > 0) { options.min_time = result["min-time"].as<f64>(); }
+            options.core = result["core"].as<u32>();
+            return command_kernels(options);
+        }
         fmt::println(stderr, "unknown command '{}'\n\n{}", command, parser.help());
         return 1;
     } catch(const std::exception& error) {
