@@ -2,7 +2,7 @@ include(FetchContent)
 include(${CMAKE_CURRENT_LIST_DIR}/CPM.cmake)
 set(FETCHCONTENT_FULLY_DISCONNECTED OFF)
 
-# Everything here serves the tests and the harness; the library itself has no dependencies.
+# Everything here serves the tests and the harness. The library's one dependency, xsimd, is in xsimd.cmake.
 
 # Third-party code: no warnings, the same Windows macros as the harness.
 function(slop_third_party target)

@@ -71,15 +71,9 @@ namespace slop {
             BlockRgba8 block{};
             load_block_bytes(surface, pitch, bx, by, block.data());
             switch(format) {
-            case Format::BC1: encode_color_block(block, settings, false, out); break;
+            case Format::BC1:
             case Format::BC2:
-                encode_bc2_alpha(block, out);
-                encode_color_block(block, settings, true, out + 8);
-                break;
-            case Format::BC3:
-                encode_bc4_block(channel_of(block, 3, false), false, settings.tier, out);
-                encode_color_block(block, settings, true, out + 8);
-                break;
+            case Format::BC3: break;  // encode_color_rows
             case Format::BC4_UNORM:
             case Format::BC4_SNORM: encode_bc4_block(channel_of(block, 0, format == Format::BC4_SNORM), format == Format::BC4_SNORM, settings.tier, out); break;
             case Format::BC5_UNORM:
@@ -91,6 +85,46 @@ namespace slop {
             case Format::BC7: encode_bc7_block(block, settings, out); break;
             case Format::BC6H_UF16:
             case Format::BC6H_SF16: break;  // handled above
+            }
+        }
+
+        // BC1, BC2 and BC3: the blocks of rows first_row .. first_row + rows - 1 in raster order, in runs of up to
+        // color_run blocks, so the colour kernel fills its vectors (one block per lane) and can pack the blocks that
+        // need its slower stages together. The alpha half of BC2 / BC3 is encoded block by block.
+        constexpr u32 color_run = 256;
+
+        void encode_color_rows(Format format, const Surface& surface, std::size_t pitch, u32 first_row, u32 rows, u32 columns, const Settings& settings, u8* out) {
+            const bool alpha = format != Format::BC1;
+            const std::size_t block_bytes = alpha ? 16 : 8;
+            const std::size_t total = static_cast<std::size_t>(rows) * columns;
+            std::array<u32, color_run * 16> pixels;  // 16 KB
+            u32 bx = 0;
+            u32 by = first_row;
+            for(std::size_t start = 0; start < total; start += color_run) {
+                const auto count = static_cast<u32>(total - start < color_run ? total - start : color_run);
+                u8* dst = out + start * block_bytes;
+                for(u32 b = 0; b < count; ++b) {
+                    BlockRgba8 block;
+                    load_block_bytes(surface, pitch, bx, by, block.data());
+                    if constexpr(std::endian::native == std::endian::little) {
+                        std::memcpy(&pixels[b * 16], block.data(), 64);  // R in the low byte
+                    } else {
+                        for(u32 i = 0; i < 16; ++i) {
+                            const u8* p = block.data() + i * 4;
+                            pixels[b * 16 + i] = u32{p[0]} | (u32{p[1]} << 8) | (u32{p[2]} << 16) | (u32{p[3]} << 24);
+                        }
+                    }
+                    if(format == Format::BC2) {
+                        encode_bc2_alpha(block, dst + b * block_bytes);
+                    } else if(format == Format::BC3) {
+                        encode_bc4_block(channel_of(block, 3, false), false, settings.tier, dst + b * block_bytes);
+                    }
+                    if(++bx == columns) {
+                        bx = 0;
+                        ++by;
+                    }
+                }
+                encode_color_blocks(pixels.data(), count, settings, alpha, alpha ? dst + 8 : dst, block_bytes);
             }
         }
     }
@@ -155,11 +189,15 @@ namespace slop {
 
         const Settings settings = make_settings(options);
         u8* dst = out.data();
+        if(format == Format::BC1 || format == Format::BC2 || format == Format::BC3) {
+            encode_color_rows(format, surface, pitch, first_block_row, block_row_count, columns, settings, dst);
+            return Status::Ok;
+        }
         for(u32 by = first_block_row; by < first_block_row + block_row_count; ++by) {
             for(u32 bx = 0; bx < columns; ++bx, dst += block_bytes) { encode_block(format, surface, pitch, bx, by, settings, dst); }
         }
         return Status::Ok;
     }
 
-    auto version() noexcept -> const char* { return "0.2.0"; }
+    auto version() noexcept -> const char* { return "0.3.0"; }
 }

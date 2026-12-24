@@ -18,7 +18,7 @@ int main() {
     const slop::Surface surface{.pixels = pixels.data(), .width = 8, .height = 8};
     std::vector<std::uint8_t> out(slop::compressed_size(slop::Format::BC7, 8, 8));
     const slop::Status status = slop::encode(slop::Format::BC7, surface, out, {.tier = slop::Tier::Realtime});
-    if(status != slop::Status::Ok || std::strcmp(slop::version(), "0.2.0") != 0) {
+    if(status != slop::Status::Ok || std::strcmp(slop::version(), "0.3.0") != 0) {
         std::printf("FAIL: %s\n", slop::status_text(status));
         return 1;
     }

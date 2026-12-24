@@ -6,7 +6,7 @@ library starts deliberately simple, and every later improvement is measured with
 
 ```
 include/slop/bc.hpp   the whole public interface (C++20, no dependencies)
-src/                  the library (C++26 inside, no third-party code, no allocation, no threads)
+src/                  the library (C++26 inside, no allocation, no threads; one private header-only dependency, xsimd)
 bench/                slopbench: corpus scanning, timing, metrics, reports, reference-encoder adapters
 tests/                library unit tests (doctest) and a C++20-only header check
 corpus/manifest.json  where the test images come from
@@ -38,9 +38,11 @@ const slop::Status status = slop::encode(slop::Format::BC7, surface, out, {.tier
 - Every function is `noexcept`. Errors come back as a `Status`, which `status_text()` turns into words.
 - The library never starts threads. For several threads, call `encode_rows()` on bands of block rows. Its output is
   byte-identical to the same part of `encode()`.
-- The same input, options and build always give the same bytes.
+- The library allocates nothing. An encode uses up to about 80 KB of stack.
+- The same input, options and build always give the same bytes. BC1–BC3 also give the same bytes on every
+  instruction set the library picks at run time (see below), so their output does not depend on the CPU.
 
-## What the encoders do now (version 0.2.0)
+## What the encoders do now (version 0.3.0)
 
 BC1, and the colour of BC2/BC3, uses all five tiers. Each tier runs the stages of the one below it, then its own, and
 keeps a candidate only when it lowers the exact decoded error, so no block gets worse from one tier to the next:
@@ -62,11 +64,22 @@ The other formats:
 | BC7 | mode 6 only, bounding box, best p-bit pair | same |
 | BC6H | mode 11 only (10-bit endpoints, no deltas), bounding box | same |
 
+How BC1–BC3 colour runs:
+- On SIMD vectors (xsimd), one block per lane: 16 blocks per vector with AVX-512, 8 with AVX2, 4 with SSE2 or NEON.
+  On x86-64 the library has a kernel for each of these and picks the widest one the CPU and OS support, at run
+  time.
+- Balanced and above run as passes over runs of 256 blocks. Each stage packs just the blocks that need it into full
+  vectors.
+- Every kernel gives the bytes of a block-at-a-time encoder: no fused multiply-add, exact division, and no
+  arithmetic across lanes. The output is that of 0.2.0's scalar encoder built without floating-point contraction.
+  0.2.0 builds let the compiler fuse multiply-adds, which changes a few blocks.
+
+The rules for every format:
 - Index selection always minimises the weighted error against the decoder's exact rounding (bcdec / D3D).
 - Opaque BC1 blocks never use index 3 (black), even where it would lower the error.
 - Outside BC1–BC3, Balanced, High and Production behave like Fast. `bc7_mode_mask` has no effect yet, because only
   mode 6 exists.
-- Not done yet: the other BC7 and BC6H modes, SIMD, RDO.
+- Not done yet: the other BC7 and BC6H modes, SIMD for BC4–BC7, RDO.
 
 ## Building
 
@@ -76,14 +89,14 @@ Requires CMake ≥ 4.0, Ninja, and Clang (clang-cl on Windows), MSVC or GCC. ISP
 ```powershell
 cmake --preset clang-x86_64-windows-msvc
 cmake --build --preset clang-x86_64-windows-msvc-release
-ctest --preset clang-x86_64-windows-msvc-release   # slop_tests, api_cxx20, slopbench selftest
+ctest --preset clang-x86_64-windows-msvc-release   # slop_tests, slop_kernel_tests, api_cxx20, slopbench selftest
 ```
 
 Dependencies are fetched with CPM into `.cache/CPM` and pinned to tags or commits.
 
 | Option | Default | Effect |
 |---|---|---|
-| `SLOP_NATIVE` | ON | `-march=native` for everything (ISPC: SSE4/AVX2/AVX-512 with runtime dispatch) |
+| `SLOP_NATIVE` | ON | `-march=native` for everything (ISPC: SSE4/AVX2/AVX-512 with runtime dispatch). OFF: baseline x86-64, and the BC1–BC3 kernels still use AVX2 / AVX-512 where the CPU has them |
 | `SLOP_BUILD_BENCH` | ON | build slopbench and the references |
 | `SLOP_BUILD_TESTS` | ON | build the unit tests |
 | `SLOP_WITH_<NAME>` | ON | build one reference: `ETCPAK`, `ISPC_TC`, `RGBCX`, `ZAP`, `BASISU_BC7F`, `BC7E` |
@@ -175,6 +188,7 @@ None of the references encodes BC2, so `slop` has no BC2 competitor yet.
 ## Licences of third-party code
 
 All third-party code is fetched at configure time and none of it is vendored:
+- **Library**: xsimd (BSD-3). It is header-only and private: programs that use `<slop/bc.hpp>` do not need it.
 - **Harness**:
   - fmt, cxxopts, libassert (MIT);
   - wuffs (Apache-2.0);

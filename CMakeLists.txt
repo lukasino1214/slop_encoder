@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 4.0)
-project(slop_coder VERSION 0.2.0 LANGUAGES C CXX)
+project(slop_coder VERSION 0.3.0 LANGUAGES C CXX)
 
 include(cmake/warnings.cmake)
 include(cmake/static_analysis.cmake)
@@ -45,10 +45,35 @@ function(slop_use_cxx26 target)
 endfunction()
 
 # ---- The library -----------------------------------------------------------
-# No third-party code, no allocation, no threads: <slop/bc.hpp> is the whole interface.
+# No allocation, no threads: <slop/bc.hpp> is the whole interface. The one dependency, xsimd, is private.
+include(cmake/xsimd.cmake)
+
+# The BC1-BC3 colour encoder is one kernel (src/bc1_kernel.hpp) compiled once per instruction set; src/bc1.cpp picks
+# the widest one the CPU supports at run time. Every instruction set gives the same bytes. On x86-64 the kernels are
+# SSE2 (the baseline), AVX2 and AVX-512; elsewhere there is one, for the compiler's default instruction set.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x64)$")
+    set(SLOP_KERNELS_X86 1)
+    set(SLOP_KERNEL_SOURCES "src/bc1_kernel_sse2.cpp" "src/bc1_kernel_avx2.cpp" "src/bc1_kernel_avx512.cpp")
+    set(_slop_avx2 -mavx2)
+    set(_slop_avx512 -mavx512f -mavx512cd -mavx512bw -mavx512dq -mavx512vl)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        list(TRANSFORM _slop_avx2 PREPEND "/clang:")
+        list(TRANSFORM _slop_avx512 PREPEND "/clang:")
+    elseif(MSVC)
+        set(_slop_avx2 /arch:AVX2)
+        set(_slop_avx512 /arch:AVX512)
+    endif()
+    set_source_files_properties("src/bc1_kernel_avx2.cpp" PROPERTIES COMPILE_OPTIONS "${_slop_avx2}")
+    set_source_files_properties("src/bc1_kernel_avx512.cpp" PROPERTIES COMPILE_OPTIONS "${_slop_avx512}")
+else()
+    set(SLOP_KERNELS_X86 0)
+    set(SLOP_KERNEL_SOURCES "src/bc1_kernel_default.cpp")
+endif()
+
 add_library(slop_coder STATIC
     "src/api.cpp"
     "src/bc1.cpp"
+    ${SLOP_KERNEL_SOURCES}
     "src/bc4.cpp"
     "src/bc6h.cpp"
     "src/bc7.cpp"
@@ -56,6 +81,15 @@ add_library(slop_coder STATIC
 add_library(slop::coder ALIAS slop_coder)
 target_include_directories(slop_coder PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>" PRIVATE "src")
 target_compile_features(slop_coder PUBLIC cxx_std_20)
+target_compile_definitions(slop_coder PRIVATE SLOP_KERNELS_X86=${SLOP_KERNELS_X86})
+target_link_libraries(slop_coder PRIVATE slop_xsimd)
+# No fused multiply-add: an FMA rounds once where a multiply and an add round twice, and not every instruction set has
+# one, so contracting would make the output depend on the instruction set. (MSVC does not contract by default.)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    target_compile_options(slop_coder PRIVATE /clang:-ffp-contract=off)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(slop_coder PRIVATE -ffp-contract=off)
+endif()
 slop_use_cxx26(slop_coder)
 set_project_warnings(slop_coder)
 
@@ -139,6 +173,17 @@ if(SLOP_BUILD_TESTS)
     target_include_directories(slop_tests SYSTEM PRIVATE "${doctest_SOURCE_DIR}")
     target_compile_definitions(slop_tests PRIVATE NOMINMAX)
     add_test(NAME slop_tests COMMAND slop_tests)
+
+    # The colour kernels through the library's internal entry points (src/bc1.hpp): every instruction set the CPU
+    # has must give the same bytes, whatever the other blocks of a call.
+    add_executable(slop_kernel_tests "tests/kernel_tests.cpp")
+    set_project_warnings(slop_kernel_tests)
+    slop_use_cxx26(slop_kernel_tests)
+    target_link_libraries(slop_kernel_tests PRIVATE slop::coder)
+    target_include_directories(slop_kernel_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_include_directories(slop_kernel_tests SYSTEM PRIVATE "${doctest_SOURCE_DIR}")
+    target_compile_definitions(slop_kernel_tests PRIVATE NOMINMAX)
+    add_test(NAME slop_kernel_tests COMMAND slop_kernel_tests)
 
     # The public header must compile as plain C++20, with nothing newer and no extensions.
     add_executable(slop_api_cxx20 "tests/api_cxx20.cpp")

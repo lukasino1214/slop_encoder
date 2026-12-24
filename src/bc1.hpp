@@ -3,7 +3,8 @@
 #include "common.hpp"
 
 namespace slop::detail {
-    // Encodes the colour of one block as an 8-byte BC1 colour block.
+    // Encodes the colour of `count` blocks as 8-byte BC1 colour blocks, block b to out + b * stride.
+    //   pixels:          16 pixels per block, row-major, one u32 per pixel with R in the low byte (count * 16 values).
     //   four_color_only: the colour half of BC2 / BC3, which decoders always read in 4-colour mode; alpha is ignored.
     //   otherwise (BC1):  settings.bc1_alpha_threshold > 0 makes pixels with lower alpha transparent (3-colour mode,
     //                     index 3), and settings.bc1_allow_three_color lets opaque blocks use the 3-colour mode.
@@ -19,5 +20,37 @@ namespace slop::detail {
     //   Production: iterated cluster fit (the best 4 splits refined, re-sorted along the new axis, 2 rounds), the
     //               3-colour mode once more, then a hill climb of ±1 steps on each endpoint field.
     //   Balanced and High skip the cluster fit when the error is already small.
-    void encode_color_block(const BlockRgba8& pixels, const Settings& settings, bool four_color_only, u8* out8);
+    // The work runs on SIMD vectors with one block per lane (src/bc1_kernel.hpp), on the widest instruction set the
+    // CPU has. Every instruction set gives the same bytes, and a block's bytes do not depend on the other blocks.
+    void encode_color_blocks(const u32* pixels, u32 count, const Settings& settings, bool four_color_only, u8* out, std::size_t stride);
+
+    namespace bc1 {
+        // The options as the kernels see them. Plain arrays: the kernels call no function of a shared type.
+        struct KernelParams {
+            f32 w[3] = {};      // error weight per channel
+            f32 scale[3] = {};  // their square roots
+            Tier tier = Tier::Realtime;
+            bool four_color_only = false;
+            bool allow_three_color = true;
+            u8 alpha_threshold = 0;
+        };
+
+        // The instruction sets with a kernel. Default is the only one off x86-64: the compiler's own instruction set.
+        enum class Isa : u8 { Sse2, Avx2, Avx512, Default };
+
+        [[nodiscard]] auto isa_name(Isa isa) -> const char*;
+        // Whether this build has a kernel for isa and the CPU (and OS) can run it.
+        [[nodiscard]] auto isa_available(Isa isa) -> bool;
+        // The kernel encode_color_blocks uses: the widest available one.
+        [[nodiscard]] auto best_isa() -> Isa;
+        [[nodiscard]] auto make_params(const Settings& settings, bool four_color_only) -> KernelParams;
+        // One kernel, for tests and benchmarks; isa must be available.
+        void encode_color_blocks_with(Isa isa, const u32* pixels, u32 count, const KernelParams& params, u8* out, std::size_t stride);
+
+        // The kernels (src/bc1_kernel_<isa>.cpp), each compiled for its instruction set.
+        void encode_color_blocks_sse2(const u32* pixels, u32 count, const KernelParams& params, u8* out, std::size_t stride);
+        void encode_color_blocks_avx2(const u32* pixels, u32 count, const KernelParams& params, u8* out, std::size_t stride);
+        void encode_color_blocks_avx512(const u32* pixels, u32 count, const KernelParams& params, u8* out, std::size_t stride);
+        void encode_color_blocks_default(const u32* pixels, u32 count, const KernelParams& params, u8* out, std::size_t stride);
+    }
 }

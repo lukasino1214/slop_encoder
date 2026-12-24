@@ -389,9 +389,9 @@ namespace {
 }
 
 TEST_CASE("version and format table") {
-    CHECK(std::string{slop::version()} == "0.2.0");
+    CHECK(std::string{slop::version()} == "0.3.0");
     CHECK(SLOP_VERSION_MAJOR == 0);
-    CHECK(SLOP_VERSION_MINOR == 2);
+    CHECK(SLOP_VERSION_MINOR == 3);
     CHECK(SLOP_VERSION_PATCH == 0);
     std::set<std::string> names;
     for(const Format format : slop::all_formats) {

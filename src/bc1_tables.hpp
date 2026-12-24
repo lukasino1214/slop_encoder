@@ -77,4 +77,32 @@ namespace slop::detail::bc1 {
     }
 
     inline constexpr std::array<ChannelTables, 3> tables = {tables_detail::make(0), tables_detail::make(1), tables_detail::make(2)};
+
+    // The same tables as 32-bit integers, one array per channel and field, for vector gathers. Plain arrays: the SIMD
+    // kernels read them through pointers and call no function of a shared type (see bc1_kernel.hpp).
+    struct WideTables {
+        i32 nearest[3][256];
+        i32 third0[3][256];
+        i32 third1[3][256];
+        i32 half0[3][256];
+        i32 half1[3][256];
+    };
+
+    namespace tables_detail {
+        [[nodiscard]] constexpr auto make_wide() -> WideTables {
+            WideTables t{};
+            for(std::size_t c = 0; c < 3; ++c) {
+                for(std::size_t v = 0; v < 256; ++v) {
+                    t.nearest[c][v] = tables[c].nearest[v];
+                    t.third0[c][v] = tables[c].third[v].q0;
+                    t.third1[c][v] = tables[c].third[v].q1;
+                    t.half0[c][v] = tables[c].half[v].q0;
+                    t.half1[c][v] = tables[c].half[v].q1;
+                }
+            }
+            return t;
+        }
+    }
+
+    inline constexpr WideTables wide_tables = tables_detail::make_wide();
 }
