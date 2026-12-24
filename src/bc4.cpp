@@ -16,21 +16,6 @@
 //     endpoint plus offsets that depend on d alone, and a pixel's error along the row is one table of d read at an
 //     offset. The candidates sit in vector lanes, at a few operations per pair; the searches are made of rows.
 
-// Marks a loop that should stay one vector operation per iteration instead of being unrolled first.
-#if defined(__clang__)
-    #define SLOP_VECTOR _Pragma("clang loop unroll(disable)")
-#else
-    #define SLOP_VECTOR
-#endif
-// For the small evaluators on the Realtime path, and to keep a large frame out of its caller.
-#if defined(_MSC_VER) && !defined(__clang__)
-    #define SLOP_INLINE __forceinline
-    #define SLOP_NOINLINE __declspec(noinline)
-#else
-    #define SLOP_INLINE [[gnu::always_inline]] inline
-    #define SLOP_NOINLINE [[gnu::noinline]]
-#endif
-
 namespace slop::detail {
     namespace {
         // ---- Tuning ------------------------------------------------------------------------------------------------

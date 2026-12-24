@@ -12,6 +12,21 @@
 #include <cstring>
 #include <limits>
 
+// Marks a loop that should stay one vector operation per iteration instead of being unrolled first.
+#if defined(__clang__)
+    #define SLOP_VECTOR _Pragma("clang loop unroll(disable)")
+#else
+    #define SLOP_VECTOR
+#endif
+// For small evaluators on a fast path, and to keep a large frame out of its caller.
+#if defined(_MSC_VER) && !defined(__clang__)
+    #define SLOP_INLINE __forceinline
+    #define SLOP_NOINLINE __declspec(noinline)
+#else
+    #define SLOP_INLINE [[gnu::always_inline]] inline
+    #define SLOP_NOINLINE [[gnu::noinline]]
+#endif
+
 namespace slop::detail {
     using u8 = std::uint8_t;
     using u16 = std::uint16_t;
@@ -54,11 +69,15 @@ namespace slop::detail {
         std::array<u64, 2> words = {0, 0};
         u32 position = 0;
 
+        // bits <= 32; the value's higher bits are ignored.
         void put(u32 value, u32 bits) {
-            for(u32 i = 0; i < bits; ++i, ++position) {
-                const u64 bit = (value >> i) & 1u;
-                words[position >> 6] |= bit << (position & 63u);
-            }
+            if(bits == 0) { return; }
+            const u64 v = static_cast<u64>(value) & ((u64{1} << bits) - 1u);
+            const u32 word = position >> 6;
+            const u32 offset = position & 63u;
+            words[word] |= v << offset;
+            if(offset + bits > 64) { words[word + 1] |= v >> (64u - offset); }
+            position += bits;
         }
 
         void store(u8* out16) const {
@@ -79,6 +98,7 @@ namespace slop::detail {
         for(u32 i = 0; i < bytes; ++i) { out[i] = static_cast<u8>(value >> (8 * i)); }
     }
 
-    // Interpolation weights of 4-bit BC6H / BC7 indices (out of 64).
+    // Interpolation weights of 3-bit and 4-bit BC6H / BC7 indices (out of 64).
+    inline constexpr std::array<i32, 8> weights3 = {0, 9, 18, 27, 37, 46, 55, 64};
     inline constexpr std::array<i32, 16> weights4 = {0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64};
 }

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 4.0)
-project(slop_coder VERSION 0.4.0 LANGUAGES C CXX)
+project(slop_coder VERSION 0.5.0 LANGUAGES C CXX)
 
 include(cmake/warnings.cmake)
 include(cmake/static_analysis.cmake)
@@ -220,6 +220,16 @@ if(SLOP_BUILD_TESTS)
     target_include_directories(slop_kernel_tests SYSTEM PRIVATE "${doctest_SOURCE_DIR}")
     target_compile_definitions(slop_kernel_tests PRIVATE NOMINMAX)
     add_test(NAME slop_kernel_tests COMMAND slop_kernel_tests)
+
+    # The BC6H format and encoder through the library's internal entry points (src/bc6h.hpp), checked against bcdec.
+    add_executable(slop_bc6h_tests "tests/bc6h_tests.cpp")
+    set_project_warnings(slop_bc6h_tests)
+    slop_use_cxx26(slop_bc6h_tests)
+    target_link_libraries(slop_bc6h_tests PRIVATE slop::coder slop_bcdec)
+    target_include_directories(slop_bc6h_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_include_directories(slop_bc6h_tests SYSTEM PRIVATE "${doctest_SOURCE_DIR}")
+    target_compile_definitions(slop_bc6h_tests PRIVATE NOMINMAX)
+    add_test(NAME slop_bc6h_tests COMMAND slop_bc6h_tests)
 
     # The kernel objects compiled with their own instruction-set flags must share no function compiled above the x86-64
     # baseline: the linker keeps one copy of such a function for the whole program (cmake/check_kernel_objects.cmake).

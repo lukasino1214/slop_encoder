@@ -132,6 +132,6 @@ namespace slop {
     [[nodiscard]] auto encode_rows(Format format, const Surface& surface, std::uint32_t first_block_row, std::uint32_t block_row_count, std::span<std::uint8_t> out,
         const EncodeOptions& options = {}) noexcept -> Status;
 
-    // "0.4.0"
+    // "0.5.0"
     [[nodiscard]] auto version() noexcept -> const char*;
 }

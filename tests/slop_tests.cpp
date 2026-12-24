@@ -535,7 +535,7 @@ namespace {
 }
 
 TEST_CASE("version and format table") {
-    CHECK(std::string{slop::version()} == "0.4.0");
+    CHECK(std::string{slop::version()} == "0.5.0");
     CHECK(SLOP_VERSION_MAJOR == 0);
     CHECK(SLOP_VERSION_MINOR == 4);
     CHECK(SLOP_VERSION_PATCH == 0);
@@ -955,6 +955,136 @@ TEST_CASE("BC6H inputs: UF16 maps NaN and negatives to 0, both clamp infinities;
             CAPTURE(format_name(format));
             const bool sign = format == Format::BC6H_SF16;
             CHECK(encode(format, make_hdr(21, 11, PixelType::RGBA16_FLOAT, sign)) == encode(format, make_hdr(21, 11, PixelType::RGBA32_FLOAT, sign)));
+        }
+    }
+}
+
+namespace {
+    // 48 halves per block (pixel-major RGB), laid out side by side as an RGBA16_FLOAT image one block high.
+    using HalfBlock = std::array<u16, 48>;
+
+    auto make_half_image(const std::vector<HalfBlock>& blocks) -> Image {
+        Image image{static_cast<u32>(blocks.size()) * 4, 4, PixelType::RGBA16_FLOAT};
+        for(std::size_t b = 0; b < blocks.size(); ++b) {
+            for(u32 i = 0; i < 16; ++i) {
+                const HalfBlock& h = blocks[b];
+                image.set_half(static_cast<u32>(b) * 4 + i % 4, i / 4, {h[i * 3], h[i * 3 + 1], h[i * 3 + 2], 0x3C00});
+            }
+        }
+        return image;
+    }
+
+    // A representable half (as the encoder makes its inputs) from its integer: the bits for UF16, sign-magnitude as a
+    // signed integer for SF16.
+    auto half_from(int v, bool sign) -> u16 {
+        v = std::clamp(v, sign ? -0x7BFF : 0, 0x7BFF);
+        return v < 0 ? static_cast<u16>(0x8000 | -v) : static_cast<u16>(v);
+    }
+
+    auto half_value(u16 h, bool sign) -> f64 { return sign && (h & 0x8000u) != 0 ? -static_cast<f64>(h & 0x7FFFu) : static_cast<f64>(h); }
+
+    // Per block of an RGBA16_FLOAT image of representable halves: the squared error of bcdec's decode in half bits.
+    auto bc6h_block_errors(Format format, const Image& image, const std::vector<u8>& blocks) -> std::vector<f64> {
+        const bool sign = is_signed(format);
+        const u32 bw = slop::blocks_for(image.width);
+        const u32 bh = slop::blocks_for(image.height);
+        std::vector<f64> errors;
+        for(u32 by = 0; by < bh; ++by) {
+            for(u32 bx = 0; bx < bw; ++bx) {
+                std::array<u16, 48> decoded = {};
+                bcdec_bc6h_half(blocks.data() + (static_cast<std::size_t>(by) * bw + bx) * 16, decoded.data(), 12, sign ? 1 : 0);
+                f64 e = 0;
+                for(u32 i = 0; i < 16; ++i) {
+                    const u32 x = std::min(bx * 4 + i % 4, image.width - 1);
+                    const u32 y = std::min(by * 4 + i / 4, image.height - 1);
+                    for(u32 c = 0; c < 3; ++c) {
+                        u16 h = 0;
+                        std::memcpy(&h, image.pixel(x, y) + c * 2, 2);
+                        const f64 d = half_value(decoded[i * 3 + c], sign) - half_value(h, sign);
+                        e += d * d;
+                    }
+                }
+                errors.push_back(e);
+            }
+        }
+        return errors;
+    }
+}
+
+TEST_CASE("BC6H: a later tier never raises the error of any block") {
+    // Uniform weights: the encoder's error is then the squared error in half bits that bcdec gives, up to its f32 sums.
+    Lcg rng{17};
+    for(const bool sign : {false, true}) {
+        CAPTURE(sign);
+        const Format format = sign ? Format::BC6H_SF16 : Format::BC6H_UF16;
+        const int lo = sign ? -0x7BFF : 0;
+        const auto blocks_of = [&](u32 count, auto&& value) {
+            std::vector<HalfBlock> v(count);
+            for(u32 b = 0; b < count; ++b) {
+                for(u32 i = 0; i < 16; ++i) {
+                    for(u32 c = 0; c < 3; ++c) { v[b][i * 3 + c] = half_from(value(b, i, c), sign); }
+                }
+            }
+            return v;
+        };
+        std::vector<std::array<int, 3>> colours(64);
+        for(auto& c : colours) { c = {rng.range(lo, 0x7BFF), rng.range(lo, 0x7BFF), rng.range(lo, 0x7BFF)}; }
+        const std::vector<Image> images = {
+            make_hdr(32, 32, PixelType::RGBA16_FLOAT, sign),
+            // A sun on a sky: one pixel many octaves above a smooth blue.
+            make_half_image(blocks_of(32, [&](u32 b, u32 i, u32 c) {
+                return i == (b % 16) ? 0x7800 + static_cast<int>(c * 0x80) : 0x3000 + static_cast<int>(i % 4) * 16 + static_cast<int>(c) * 0x200 + rng.range(-3, 3);
+            })),
+            // Steps: a few levels, octaves apart.
+            make_half_image(blocks_of(32, [&](u32 b, u32 i, u32 c) { return 0x2000 + static_cast<int>(((i + b) % 3) * 0x1400 + c * 0x100); })),
+            // Two colours split down the middle, with a little noise.
+            make_half_image(blocks_of(32, [&](u32 b, u32 i, u32 c) { return colours[(b * 2 + (i % 4 >= 2 ? 1 : 0)) % 64][c] + rng.range(-8, 8); })),
+            // Noise over every value.
+            make_half_image(blocks_of(32, [&](u32, u32, u32) { return rng.range(lo, 0x7BFF); })),
+        };
+        for(std::size_t n = 0; n < images.size(); ++n) {
+            CAPTURE(n);
+            std::vector<f64> previous;
+            for(const Tier tier : slop::all_tiers) {
+                CAPTURE(std::string{slop::tier_name(tier)});
+                const std::vector<f64> errors = bc6h_block_errors(format, images[n], encode(format, images[n], {.tier = tier}));
+                if(!previous.empty()) {
+                    std::size_t raised = 0;
+                    for(std::size_t b = 0; b < errors.size(); ++b) { raised += errors[b] > previous[b] * (1.0 + 1e-6) ? 1 : 0; }
+                    CHECK(raised == 0);
+                }
+                previous = errors;
+            }
+        }
+    }
+}
+
+TEST_CASE("BC6H: flat blocks are lossless at every tier") {
+    for(const bool sign : {false, true}) {
+        CAPTURE(sign);
+        const Format format = sign ? Format::BC6H_SF16 : Format::BC6H_UF16;
+        // 0, subnormals, 1.0, the largest half, and a sweep; negated too for SF16.
+        std::vector<int> values = {0, 1, 0x3FF, 0x400, 0x3C00, 0x7BFE, 0x7BFF};
+        for(int v = 3; v < 0x7BFF; v += 251) { values.push_back(v); }
+        if(sign) {
+            const std::size_t n = values.size();
+            for(std::size_t i = 1; i < n; ++i) { values.push_back(-values[i]); }
+        }
+        std::vector<HalfBlock> blocks;
+        for(std::size_t k = 0; k < values.size(); ++k) {
+            HalfBlock h = {};
+            const int v = values[k];
+            const std::array<int, 3> rgb = {v, values[(k + 1) % values.size()], values[(k + 7) % values.size()]};
+            for(u32 i = 0; i < 48; ++i) { h[i] = half_from(rgb[i % 3], sign); }
+            blocks.push_back(h);
+        }
+        const Image image = make_half_image(blocks);
+        for(const Tier tier : slop::all_tiers) {
+            CAPTURE(std::string{slop::tier_name(tier)});
+            const std::vector<f64> errors = bc6h_block_errors(format, image, encode(format, image, {.tier = tier}));
+            std::size_t lossy = 0;
+            for(const f64 e : errors) { lossy += e > 0.0 ? 1 : 0; }
+            CHECK(lossy == 0);
         }
     }
 }

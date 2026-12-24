@@ -45,9 +45,9 @@ const slop::Status status = slop::encode(slop::Format::BC7, surface, out, {.tier
 - The same input, options and build always give the same bytes. BC1–BC3 also give the same bytes on every
   instruction set the library picks at run time (see below), so their output does not depend on the CPU.
 
-## What the encoders do now (version 0.4.0)
+## What the encoders do now (version 0.5.0)
 
-BC1 to BC5 use all five tiers. Each tier runs the stages of the one below it, then its own, and keeps a candidate only
+BC1 to BC6H use all five tiers. Each tier runs the stages of the one below it, then its own, and keeps a candidate only
 when it lowers the exact decoded error, so no block gets worse from one tier to the next:
 
 | Tier | BC1 (and the colour of BC2/BC3) |
@@ -75,13 +75,54 @@ when it lowers the exact decoded error, so no block gets worse from one tier to 
 - BC3 alpha uses the D3D rounding too, while slopbench decodes BC3 alpha with bcdec's truncating BC3 path, so its alpha
   scores can be up to one level off.
 
+| Tier | BC6H (UF16 and SF16) |
+|---|---|
+| Realtime | a flat block exactly (mode 14); otherwise one region: the principal axis in the most precise mode whose deltas reach its ends, then least squares |
+| Fast | two regions, unless one region is near exact: the 32 shapes ranked by how well two lines fit them, the best one in the most precise mode that reaches its ends, then least squares |
+| Balanced | every one-region mode; the best 4 shapes; the best of them also on lines widened by an index step at either or both ends (cvtt's tweaks), each refined by least squares |
+| High | a hill climb of the endpoint fields (one or both ends of a channel by one step) on the best one-region candidate and the 2 best shapes |
+| Production | 12 shapes (6 in all ten two-region modes), one- and two-step tweaks for one region and the 3 best shapes, least squares on the 4 best, the hill climb again |
+
+- All 14 modes. The error is exact, in the half-float bits as integers (for SF16 the sign-magnitude value as a signed
+  integer): the domain the decoder interpolates in, so an image scaled by a power of two encodes the same. Every
+  candidate goes through one judge that decodes it as bcdec / D3D do (unquantize, interpolation, ×31/64 or ×31/32),
+  puts each pixel on its nearest entry and fixes the anchors. The channel weights apply; nothing is tuned to mPSNR.
+- The weighted squares are summed in f32 in a fixed order without fused multiply-adds, so the bytes do not depend on
+  the instruction set. The code is scalar C++ that the compiler vectorises: 16 pixels per vector, palette entries
+  unrolled. A SIMD kernel comes next.
+- Flat blocks are lossless at every tier (mode 14 reaches every half). `slop_bc6h_tests` checks the writer and the
+  decoder model against bcdec in every mode, and that the error the encoder judged each block by is bcdec's.
+
+On the 9 HDR images (`slopbench run -j 0`: one pinned thread per physical core, Ryzen 9 7950X), with texbench's results
+for the encoders slopbench does not build:
+
+| Encoder | Mpix/s | mPSNR | log-RMSE | block p1 | HDR-FLIP |
+|---|---|---|---|---|---|
+| slop Realtime | 30.5 | 48.31 | 0.0108 | 38.39 | 0.0206 |
+| slop Fast | 13.1 | 50.18 | 0.0078 | 40.24 | 0.0171 |
+| slop Balanced | 3.27 | 50.49 | 0.0075 | 40.67 | 0.0162 |
+| slop High | 1.69 | 50.60 | 0.0074 | 40.79 | 0.0155 |
+| slop Production | 0.55 | 50.71 | 0.0073 | 40.93 | 0.0153 |
+| ispc_tc veryfast | 119 | 48.18 | 0.0110 | 38.21 | 0.0213 |
+| ispc_tc basic | 6.16 | 50.12 | 0.0078 | 40.25 | 0.0176 |
+| ispc_tc veryslow (texbench) | 0.59 | 50.23 | 0.0077 | | |
+| zap default (texbench) | 9.96 | 48.01 | 0.0109 | | |
+| cvtt fast (texbench) | 0.13 | 50.69 | 0.0073 | | |
+| cvtt default (texbench) | 0.07 | 49.66 | 0.0070 | | |
+
+- Every slop tier is on the merged speed/mPSNR front; ispc_tc veryfast is the only other encoder on it. Production
+  scores above cvtt fast, the best of texbench's survey, at 4× its speed. Alone on a pinned core (`--core 30`),
+  Realtime runs at 37 Mpix/s.
+- On each `synthetic_hdr` image, Realtime beats ispc_tc veryfast and Balanced and up beat ispc_tc basic; every tier
+  codes `hdr_steps` losslessly. The category means there are not comparable: `summarize.py` leaves lossless images
+  (inf) out of the mean.
+
 The other formats:
 
 | Format | Realtime | Fast and above |
 |---|---|---|
 | BC2 alpha | 4-bit rounding | same |
 | BC7 | mode 6 only, bounding box, best p-bit pair | same |
-| BC6H | mode 11 only (10-bit endpoints, no deltas), bounding box | same |
 
 How BC1–BC3 colour runs:
 - On SIMD vectors (xsimd), one block per lane: 16 blocks per vector with AVX-512, 8 with AVX2, 4 with SSE4.2 or NEON.
@@ -121,9 +162,9 @@ The perceptual metric keeps the float error, so it gains less.
 The rules for every format:
 - Index selection always minimises the weighted error against the decoder's exact rounding (bcdec / D3D).
 - Opaque BC1 blocks never use index 3 (black), even where it would lower the error.
-- For BC6H and BC7, Balanced, High and Production behave like Fast. `bc7_mode_mask` has no effect yet, because only
-  mode 6 exists.
-- Not done yet: the other BC7 and BC6H modes, SIMD for BC4–BC7, RDO.
+- For BC7, Balanced, High and Production behave like Fast. `bc7_mode_mask` has no effect yet, because only mode 6
+  exists.
+- Not done yet: the other BC7 modes, SIMD for BC4–BC7, RDO.
 
 ## Building
 
@@ -133,7 +174,7 @@ Requires CMake ≥ 4.0, Ninja, and Clang (clang-cl on Windows), MSVC or GCC. ISP
 ```powershell
 cmake --preset clang-x86_64-windows-msvc
 cmake --build --preset clang-x86_64-windows-msvc-release
-ctest --preset clang-x86_64-windows-msvc-release   # slop_tests, slop_kernel_tests, slop_kernel_objects, api_cxx20, slopbench selftest
+ctest --preset clang-x86_64-windows-msvc-release   # slop_tests, slop_kernel_tests, slop_bc6h_tests, slop_kernel_objects, api_cxx20, slopbench selftest
 ```
 
 Dependencies are fetched with CPM into `.cache/CPM` and pinned to tags or commits.

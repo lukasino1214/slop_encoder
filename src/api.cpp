@@ -60,17 +60,11 @@ namespace slop {
             return ab * c;
         }
 
-        void encode_block(Format format, const Surface& surface, std::size_t pitch, u32 bx, u32 by, const Settings& settings, u8* out) {
-            if(format == Format::BC6H_UF16 || format == Format::BC6H_SF16) {
-                const bool is_signed = format == Format::BC6H_SF16;
-                BlockHalf block{};
-                load_block_half(surface, pitch, bx, by, is_signed, block);
-                encode_bc6h_block(block, is_signed, settings, out);
-                return;
-            }
+        // BC7 block by block (BC1-BC6H go through encode_color_rows, encode_channel_rows and encode_hdr_rows).
+        void encode_block(const Surface& surface, std::size_t pitch, u32 bx, u32 by, const Settings& settings, u8* out) {
             BlockRgba8 block{};
             load_block_bytes(surface, pitch, bx, by, block.data());
-            encode_bc7_block(block, settings, out);  // BC1-BC5 go through encode_color_rows / encode_channel_rows
+            encode_bc7_block(block, settings, out);
         }
 
         // BC1, BC2 and BC3: the blocks of rows first_row .. first_row + rows - 1 in raster order, in runs of up to
@@ -139,6 +133,31 @@ namespace slop {
                 }
                 encode_channel_blocks(red.data(), count, params, dst, block_bytes);
                 if(two) { encode_channel_blocks(green.data(), count, params, dst + 8, block_bytes); }
+            }
+        }
+
+        // BC6H: the same raster order and runs, the blocks' halves staged for one call of the encoder per run.
+        constexpr u32 hdr_run = 256;
+
+        void encode_hdr_rows(Format format, const Surface& surface, std::size_t pitch, u32 first_row, u32 rows, u32 columns, const Settings& settings, u8* out) {
+            const bool is_signed = format == Format::BC6H_SF16;
+            const std::size_t total = static_cast<std::size_t>(rows) * columns;
+            const Bc6hParams params{.is_signed = is_signed, .tier = settings.tier, .weights = {settings.weights.w[0], settings.weights.w[1], settings.weights.w[2]}};
+            std::array<u16, hdr_run * 48> halves;  // 24 KB
+            u32 bx = 0;
+            u32 by = first_row;
+            for(std::size_t start = 0; start < total; start += hdr_run) {
+                const auto count = static_cast<u32>(total - start < hdr_run ? total - start : hdr_run);
+                for(u32 b = 0; b < count; ++b) {
+                    BlockHalf block{};
+                    load_block_half(surface, pitch, bx, by, is_signed, block);
+                    std::memcpy(&halves[static_cast<std::size_t>(b) * 48], block.data(), sizeof(block));
+                    if(++bx == columns) {
+                        bx = 0;
+                        ++by;
+                    }
+                }
+                encode_bc6h_blocks(halves.data(), count, params, out + (start * 16));
             }
         }
     }
@@ -213,11 +232,15 @@ namespace slop {
             encode_channel_rows(format, surface, pitch, first_block_row, block_row_count, columns, settings, dst);
             return Status::Ok;
         }
+        if(format == Format::BC6H_UF16 || format == Format::BC6H_SF16) {
+            encode_hdr_rows(format, surface, pitch, first_block_row, block_row_count, columns, settings, dst);
+            return Status::Ok;
+        }
         for(u32 by = first_block_row; by < first_block_row + block_row_count; ++by) {
-            for(u32 bx = 0; bx < columns; ++bx, dst += block_bytes) { encode_block(format, surface, pitch, bx, by, settings, dst); }
+            for(u32 bx = 0; bx < columns; ++bx, dst += block_bytes) { encode_block(surface, pitch, bx, by, settings, dst); }
         }
         return Status::Ok;
     }
 
-    auto version() noexcept -> const char* { return "0.4.0"; }
+    auto version() noexcept -> const char* { return "0.5.0"; }
 }

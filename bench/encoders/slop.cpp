@@ -35,8 +35,8 @@ namespace slopbench {
             [[nodiscard]] auto version() const -> std::string_view override { return slop::version(); }
             [[nodiscard]] auto supports(BcFormat /*format*/) const -> bool override { return true; }
             [[nodiscard]] auto presets(BcFormat format) const -> std::span<const std::string_view> override {
-                if(format == BcFormat::BC6H || format == BcFormat::BC7) { return tiers_realtime; }
-                return tiers_all;  // BC1-BC5
+                if(format == BcFormat::BC7) { return tiers_realtime; }
+                return tiers_all;  // BC1-BC6H
             }
             // ErrorMetric::Perceptual for the colour formats.
             [[nodiscard]] auto supports_perceptual(BcFormat format) const -> bool override {
