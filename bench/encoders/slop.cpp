@@ -8,7 +8,6 @@ namespace slopbench {
         // Presets are library tiers, by slop::tier_name() ("realtime" -> EncodeOptions::tier = Tier::Realtime). Only
         // tiers whose output differs are listed; extend these tables as the encoder grows.
         constexpr std::array<std::string_view, 5> tiers_all = {"realtime", "fast", "balanced", "high", "production"};
-        constexpr std::array<std::string_view, 2> tiers_realtime_fast = {"realtime", "fast"};
         constexpr std::array<std::string_view, 1> tiers_realtime = {"realtime"};
 
         auto slop_format(BcFormat format) -> slop::Format {
@@ -37,8 +36,7 @@ namespace slopbench {
             [[nodiscard]] auto supports(BcFormat /*format*/) const -> bool override { return true; }
             [[nodiscard]] auto presets(BcFormat format) const -> std::span<const std::string_view> override {
                 if(format == BcFormat::BC6H || format == BcFormat::BC7) { return tiers_realtime; }
-                if(format == BcFormat::BC4 || format == BcFormat::BC5) { return tiers_realtime_fast; }
-                return tiers_all;  // BC1, and the colour of BC2 / BC3
+                return tiers_all;  // BC1-BC5
             }
             // ErrorMetric::Perceptual for the colour formats.
             [[nodiscard]] auto supports_perceptual(BcFormat format) const -> bool override {

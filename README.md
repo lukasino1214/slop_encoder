@@ -45,10 +45,10 @@ const slop::Status status = slop::encode(slop::Format::BC7, surface, out, {.tier
 - The same input, options and build always give the same bytes. BC1–BC3 also give the same bytes on every
   instruction set the library picks at run time (see below), so their output does not depend on the CPU.
 
-## What the encoders do now (version 0.3.0)
+## What the encoders do now (version 0.4.0)
 
-BC1, and the colour of BC2/BC3, uses all five tiers. Each tier runs the stages of the one below it, then its own, and
-keeps a candidate only when it lowers the exact decoded error, so no block gets worse from one tier to the next:
+BC1 to BC5 use all five tiers. Each tier runs the stages of the one below it, then its own, and keeps a candidate only
+when it lowers the exact decoded error, so no block gets worse from one tier to the next:
 
 | Tier | BC1 (and the colour of BC2/BC3) |
 |---|---|
@@ -58,12 +58,28 @@ keeps a candidate only when it lowers the exact decoded error, so no block gets 
 | High | cluster fit over every ordered split of the block's colours, with quantized endpoints |
 | Production | iterated cluster fit (several splits refined, re-sorted), then a hill climb on the endpoints |
 
+| Tier | BC4, both channels of BC5, and the alpha of BC3 |
+|---|---|
+| Realtime | the bounding box in the 8-value mode, and the box pulled in by a 24th of the range at both ends; for blocks with a 0 or max value, also the 6-value mode on the range of the other values (its palette has 0 and max exactly) |
+| Fast | one least-squares pass from the best pair of each mode |
+| Balanced | every endpoint pair in a region around the value range in the 8-value mode; for blocks with a 0 or max value, the same in the 6-value mode, also around the range left when the smallest or largest other value goes to the fixed 0 / max entry (for the other blocks, only the 6-value pair of the range); least squares |
+| High | larger regions, a 6-value region for every block; least squares, then a hill climb of ±1 steps |
+| Production | larger regions again; least squares and the hill climb |
+
+- The errors are exact: the decoder's palette (the D3D rounding bcdec's precise path uses), integers only. A row of
+  pairs with the same span reads each pixel's error from one table, so a search costs a few operations per pair.
+- SNORM is the UNORM search on `v + 127` (the D3D weights of each pair sum to 65536, so the palette shifts with the
+  endpoints), and never writes −128.
+- On the real masks and normal maps, Production comes within 0.002 dB of the best any endpoint pair gives, High within
+  0.01 dB and Balanced within 0.05 dB. BC5 codes X and Y separately.
+- BC3 alpha uses the D3D rounding too, while slopbench decodes BC3 alpha with bcdec's truncating BC3 path, so its alpha
+  scores can be up to one level off.
+
 The other formats:
 
 | Format | Realtime | Fast and above |
 |---|---|---|
 | BC2 alpha | 4-bit rounding | same |
-| BC4, BC5, BC3 alpha | min/max endpoints, 8-value mode | 6-value mode (with exact 0/255 or −127/127) tried too |
 | BC7 | mode 6 only, bounding box, best p-bit pair | same |
 | BC6H | mode 11 only (10-bit endpoints, no deltas), bounding box | same |
 
@@ -85,7 +101,7 @@ How BC1–BC3 colour runs:
 The rules for every format:
 - Index selection always minimises the weighted error against the decoder's exact rounding (bcdec / D3D).
 - Opaque BC1 blocks never use index 3 (black), even where it would lower the error.
-- Outside BC1–BC3, Balanced, High and Production behave like Fast. `bc7_mode_mask` has no effect yet, because only
+- For BC6H and BC7, Balanced, High and Production behave like Fast. `bc7_mode_mask` has no effect yet, because only
   mode 6 exists.
 - Not done yet: the other BC7 and BC6H modes, SIMD for BC4–BC7, RDO.
 
@@ -144,9 +160,14 @@ $sb = "build/clang-x86_64-windows-msvc/Release/slopbench.exe"
 & $sb run -j 0 --encoders slop,ispc_tc --formats bc1,bc7 --categories photo
 & $sb run --assets assets_quick --skip-metrics flip,msssim     # quick iteration
 python tools/summarize.py                    # newest results/*.csv as a table, with the Pareto front marked
+python tools/summarize.py results/<run>.csv ../benchmark_texture/result.csv   # with texbench's results, one front
 ```
 
 - Every encode runs on one pinned thread and is timed for at least 1 s and 5 runs. The median is reported.
+- `summarize.py` merges several CSVs on image, format, encoder, preset and weighting (the first file wins). texbench's
+  `result.csv` (in the sibling `benchmark_texture` checkout) has every encoder of the wider survey on the same corpus,
+  the slow high-quality ones (nvtt3, cvtt, cmp) too, with the same quality columns. Rows that miss some images of
+  their group (texbench's dxtex ran on one image) are marked `-` and left out of the front.
 - Results whose encoder used other threads are flagged `[MT]`.
 - `-j N` runs N single-threaded worker processes, each on its own physical core.
 - `--resume latest` continues an interrupted run.

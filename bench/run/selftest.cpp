@@ -334,8 +334,8 @@ namespace slopbench {
                 }
             }
 
-            // Each slower tier must not be worse than the faster one before it. The BC1-BC3 colour encoder never raises a
-            // block's error from one tier to the next; BC4/BC5 fast adds inset, orientation and the 6-value mode.
+            // Each slower tier must not be worse than the faster one before it. Neither the BC1-BC3 colour encoder nor the
+            // BC4/BC5 channel encoder ever raises a block's error from one tier to the next.
             for(const BcFormat format : {BcFormat::BC1, BcFormat::BC3, BcFormat::BC4, BcFormat::BC5}) {
                 const FormatInfo& info = format_info(format);
                 const EncodeInput input{

@@ -18,14 +18,13 @@ namespace slop::detail {
     using u32 = std::uint32_t;
     using u64 = std::uint64_t;
     using i8 = std::int8_t;
+    using i16 = std::int16_t;
     using i32 = std::int32_t;
     using i64 = std::int64_t;
     using f32 = float;
 
     // One 4x4 block of RGBA8 pixels, row-major, 4 bytes per pixel.
     using BlockRgba8 = std::array<u8, 64>;
-    // One 4x4 block of one channel as integers: 0..255 (unorm) or -127..127 (snorm).
-    using BlockChannel = std::array<i32, 16>;
     // One 4x4 block of RGB half floats (raw bits), 3 per pixel.
     using BlockHalf = std::array<u16, 48>;
 

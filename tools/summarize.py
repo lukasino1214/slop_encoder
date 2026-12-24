@@ -1,7 +1,15 @@
 #!/usr/bin/env python3
-"""Summarises a slopbench results CSV: one row per format and encoder:preset (and optionally per category).
+"""Summarises slopbench results CSVs: one row per format and encoder:preset (and optionally per category).
 
-  python tools/summarize.py results/20261222-120000.csv [--by-category] [--markdown]
+  python tools/summarize.py results/20261222-120000.csv [more.csv ...] [--by-category] [--markdown]
+
+Several CSVs are merged into one table and one Pareto front, for instance a slopbench run together with texbench's
+survey of the same images (same columns; its quality columns match slopbench's, see tools/compare_results.py):
+
+  python tools/summarize.py results/bc45.csv ../benchmark_texture/result.csv
+
+A row is one image, format, encoder, preset and weighting; when several files have it, the first file's row is kept.
+Columns a file lacks (texbench has no blk p1 or bad%, for example) stay blank for its rows.
 
 Columns:
   images       number of images
@@ -19,7 +27,8 @@ Columns:
   angle        mean angular error in degrees (normal maps only)
   deflate      bits per pixel after deflate (pooled over images); RDO presets lower it
   front        * when no other row of the same format (and category) is both at least as fast and at least as
-               good in PSNR mean, one of them strictly: the speed/quality Pareto front
+               good in PSNR mean, one of them strictly: the speed/quality Pareto front. Only rows over every image of
+               their group take part (a merged survey may cover a few images only); the others are marked -
 
 Labels ending in "+p" are runs with perceptual error weighting (sRGB colour textures only).
 """
@@ -40,53 +49,63 @@ def number(text: str) -> float | None:
     return float(text)  # accepts "inf"
 
 
+def rows_of(path: Path):
+    with open(path, newline="", encoding="utf-8") as file:
+        yield from csv.DictReader(file)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("csv", type=Path, nargs="?", help="results CSV (default: the newest in results/)")
+    parser.add_argument("csv", type=Path, nargs="*", help="results CSVs, merged (default: the newest in results/)")
     parser.add_argument("--by-category", action="store_true", help="split each row by image category")
     parser.add_argument("--markdown", action="store_true", help="print a Markdown table")
     args = parser.parse_args()
 
-    path = args.csv
-    if path is None:
+    paths = list(args.csv)
+    if not paths:
         candidates = sorted((Path(__file__).resolve().parent.parent / "results").glob("*.csv"))
         if not candidates:
             print("no results/*.csv found", file=sys.stderr)
             return 1
-        path = candidates[-1]
+        paths = [candidates[-1]]
 
     format_order = {"bc1": 0, "bc2": 1, "bc3": 2, "bc4": 3, "bc5": 4, "bc6h": 5, "bc7": 6}
     groups: dict[tuple, dict] = defaultdict(lambda: defaultdict(list))
     order: dict[tuple, tuple] = {}  # key -> sort key: format, encoder, order the presets first ran in (fastest first)
     preset_seen: dict[str, int] = {}
-    with open(path, newline="", encoding="utf-8") as file:
-        for row in csv.DictReader(file):
-            perceptual = row.get("weighting", "uniform") == "perceptual"
-            label = f"{row['encoder']}:{row['preset']}" + ("+p" if perceptual else "")
-            key = (row["format"], label) + ((row["category"],) if args.by_category else ())
-            preset_seen.setdefault(f"{row['encoder']}:{row['preset']}", len(preset_seen))
-            order.setdefault(key, (format_order.get(row["format"], 9), row["encoder"], preset_seen[f"{row['encoder']}:{row['preset']}"], perceptual) + key[2:])
-            g = groups[key]
-            pixels = int(row["width"]) * int(row["height"])
-            g["pixels"].append(pixels)
-            g["seconds"].append(float(row["ms_median"]) / 1000.0)
-            g["multithreaded"].append(row["multithreaded"] == "1")
-            hdr = row["format"] == "bc6h"
-            psnr = number(row["mpsnr"] if hdr else row["psnr"])
-            if psnr is not None:
-                g["psnr"].append(psnr)
-            mse = number(row["mse"])
-            if mse is not None:
-                g["mse_pixels"].append(mse * pixels)
-            deflate = row.get("deflate_bytes", "")
-            if deflate:
-                g["deflate_bits"].append(int(deflate) * 8)
-            for column in ("ssim", "ang_mean", "psnr_y", "msssim", "block_psnr_p1", "bad_block_share", "flip_mean", "de00_mean"):
-                if column not in row:
-                    continue
-                value = number(row[column])
-                if value is not None and math.isfinite(value):
-                    g[column].append(value)
+    seen: set[tuple] = set()  # (image, format, encoder, preset, weighting) already read
+    for row in (r for path in paths for r in rows_of(path)):
+        identity = (row["image"], row["format"], row["encoder"], row["preset"], row.get("weighting", "uniform"))
+        if identity in seen:
+            continue
+        seen.add(identity)
+        perceptual = row.get("weighting", "uniform") == "perceptual"
+        label = f"{row['encoder']}:{row['preset']}" + ("+p" if perceptual else "")
+        key = (row["format"], label) + ((row["category"],) if args.by_category else ())
+        preset_seen.setdefault(f"{row['encoder']}:{row['preset']}", len(preset_seen))
+        order.setdefault(key, (format_order.get(row["format"], 9), row["encoder"], preset_seen[f"{row['encoder']}:{row['preset']}"], perceptual) + key[2:])
+        g = groups[key]
+        pixels = int(row["width"]) * int(row["height"])
+        g["pixels"].append(pixels)
+        g["images"].append(row["image"])
+        g["seconds"].append(float(row["ms_median"]) / 1000.0)
+        g["multithreaded"].append(row["multithreaded"] == "1")
+        hdr = row["format"] == "bc6h"
+        psnr = number(row["mpsnr"] if hdr else row["psnr"])
+        if psnr is not None:
+            g["psnr"].append(psnr)
+        mse = number(row["mse"])
+        if mse is not None:
+            g["mse_pixels"].append(mse * pixels)
+        deflate = row.get("deflate_bytes", "")
+        if deflate:
+            g["deflate_bits"].append(int(deflate) * 8)
+        for column in ("ssim", "ang_mean", "psnr_y", "msssim", "block_psnr_p1", "bad_block_share", "flip_mean", "de00_mean"):
+            if column not in row:
+                continue
+            value = number(row[column])
+            if value is not None and math.isfinite(value):
+                g[column].append(value)
 
     def mean(values: list[float], digits: int, scale: float = 1.0) -> str:
         return f"{sum(values) / len(values) * scale:.{digits}f}" if values else ""
@@ -115,9 +134,18 @@ def main() -> int:
                      mean(g["flip_mean"], 4), mean(g["de00_mean"], 2), mean(g["ang_mean"], 2), deflate, ""])
 
     # Pareto front per format (and category): not dominated in (speed, mean PSNR) by another row of the same group.
+    # Means over different images do not compare, so rows missing any image of their group stay out of it.
+    covered: dict[tuple, set[str]] = defaultdict(set)
+    for key, g in groups.items():
+        covered[(key[0],) + key[2:]].update(g["images"])
+    for key in list(points):
+        if set(groups[key]["images"]) != covered[(key[0],) + key[2:]]:
+            del points[key]
     keys = sorted(groups, key=lambda k: order[k])
     for index, key in enumerate(keys):
         if key not in points:
+            if groups[key]["psnr"]:
+                rows[index][-1] = "-"
             continue
         speed, psnr = points[key]
         group = (key[0],) + key[2:]
@@ -128,7 +156,7 @@ def main() -> int:
         if not dominated:
             rows[index][-1] = "*"
 
-    print(f"{path}\n")
+    print("\n".join(str(path) for path in paths) + "\n")
     if args.markdown:
         print("| " + " | ".join(header) + " |")
         print("|" + "|".join("---" for _ in header) + "|")
@@ -141,7 +169,8 @@ def main() -> int:
         for row in rows:
             print("  ".join(c.ljust(w) if i < 2 + args.by_category else c.rjust(w) for i, (c, w) in enumerate(zip(row, widths))))
     print("\n[MT] = other threads did work during timing (other_cpu > 5%); its speed is not a single-thread number.")
-    print("front * = on the speed / PSNR-mean Pareto front of its format" + (" and category." if args.by_category else "."))
+    print("front * = on the speed / PSNR-mean Pareto front of its format" + (" and category" if args.by_category else "") +
+          "; - = not over every image of its group, so left out of the front.")
     return 0
 
 

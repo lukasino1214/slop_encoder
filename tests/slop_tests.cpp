@@ -25,6 +25,7 @@ namespace {
     using u8 = std::uint8_t;
     using u16 = std::uint16_t;
     using u32 = std::uint32_t;
+    using u64 = std::uint64_t;
     using i8 = std::int8_t;
     using f32 = float;
     using f64 = double;
@@ -339,14 +340,15 @@ namespace {
         return is_hdr(format) ? make_hdr(w, h, type, format == Format::BC6H_SF16, extra_pitch, fill) : make_ldr(w, h, type, extra_pitch, fill);
     }
 
-    // The squared RGB error of every 4x4 block, in raster order of the blocks.
-    auto block_errors(const Image& source, const Decoded& decoded) -> std::vector<f64> {
+    // The squared error of channels [first, first + count) (RGB by default) of every 4x4 block, in raster order of
+    // the blocks.
+    auto block_errors(const Image& source, const Decoded& decoded, u32 first = 0, u32 count = 3) -> std::vector<f64> {
         const u32 bw = slop::blocks_for(source.width);
         const u32 bh = slop::blocks_for(source.height);
         std::vector<f64> errors(static_cast<std::size_t>(bw) * bh, 0.0);
         for(u32 y = 0; y < source.height; ++y) {
             for(u32 x = 0; x < source.width; ++x) {
-                for(u32 c = 0; c < 3; ++c) {
+                for(u32 c = first; c < first + count; ++c) {
                     const f64 d = source.value(x, y, c) - decoded.at(x, y, c);
                     errors[static_cast<std::size_t>(y / 4) * bw + x / 4] += d * d;
                 }
@@ -386,12 +388,156 @@ namespace {
         constexpr std::array<u32, 3> shift = {11, 5, 0};
         return static_cast<u16>(q << shift[channel]);
     }
+
+    // 16 values of one channel of a block, in the single-channel encoder's unsigned domain: 0..max with max 255
+    // (UNORM) or 254 (SNORM, which stores value - 127).
+    using Values = std::array<u8, 16>;
+
+    // The palette of BC4 endpoint bytes e0, e1 as bcdec decodes it, in the unsigned domain.
+    auto bc4_palette(u8 e0, u8 e1, bool sign) -> std::array<int, 8> {
+        std::array<u8, 8> block = {e0, e1};
+        u64 bits = 0;
+        for(u32 i = 0; i < 16; ++i) { bits |= static_cast<u64>(i & 7u) << (3 * i); }  // pixel i on entry i % 8
+        for(u32 j = 0; j < 6; ++j) { block[2 + j] = static_cast<u8>(bits >> (8 * j)); }
+        std::array<u8, 16> decoded = {};
+        bcdec_bc4(block.data(), decoded.data(), 4, sign ? 1 : 0);
+        std::array<int, 8> palette = {};
+        for(u32 k = 0; k < 8; ++k) { palette[k] = sign ? static_cast<int>(static_cast<i8>(decoded[k])) + 127 : static_cast<int>(decoded[k]); }
+        return palette;
+    }
+
+    // A random endpoint byte for the unsigned-domain value range 0..max (SNORM bytes never -128).
+    auto endpoint_byte(Lcg& rng, bool sign) -> u8 { return sign ? static_cast<u8>(rng.range(0, 254) - 127) : static_cast<u8>(rng.range(0, 255)); }
+
+    // Blocks of the kinds real masks and normal maps have, plus the hard cases: noise over the whole range and in a
+    // narrow window, shallow and steep ramps, edges, clusters with pixels at 0 and max, and blocks drawn from a decoded
+    // palette of either mode.
+    auto varied_blocks(Lcg& rng, bool sign, u32 count) -> std::vector<Values> {
+        const int max = sign ? 254 : 255;
+        const auto clamp = [&](int v) { return static_cast<u8>(std::clamp(v, 0, max)); };
+        std::vector<Values> blocks;
+        for(u32 n = 0; n < count; ++n) {
+            Values v = {};
+            switch(n % 8) {
+            case 0:
+                for(u8& x : v) { x = clamp(rng.range(0, max)); }
+                break;
+            case 1: {
+                const int a = rng.range(0, max);
+                const int w = rng.range(1, 24);
+                for(u8& x : v) { x = clamp(a + rng.range(0, w)); }
+                break;
+            }
+            case 2: {
+                const int base = rng.range(0, max - 8);
+                const int q = rng.range(3, 8);
+                for(u32 i = 0; i < 16; ++i) { v[i] = clamp(base + static_cast<int>(i % 4 + 4 * (n % 3)) / q + static_cast<int>(i / 4) / 3); }
+                break;
+            }
+            case 3: {
+                const int base = rng.range(0, max);
+                const int dx = rng.range(-20, 20);
+                const int dy = rng.range(-20, 20);
+                for(u32 i = 0; i < 16; ++i) { v[i] = clamp(base + dx * static_cast<int>(i % 4) + dy * static_cast<int>(i / 4) + rng.range(-2, 2)); }
+                break;
+            }
+            case 4: {
+                const int a = rng.range(0, max);
+                const int b = rng.range(0, max);
+                const int split = rng.range(1, 6);
+                for(u32 i = 0; i < 16; ++i) { v[i] = clamp((static_cast<int>(i % 4 + i / 4) < split ? a : b) + rng.range(-3, 3)); }
+                break;
+            }
+            case 5: {
+                const int c = rng.range(0, max);
+                for(u8& x : v) {
+                    const int pick = rng.range(0, 3);
+                    x = pick == 0 ? 0 : pick == 1 ? static_cast<u8>(max) : clamp(c + rng.range(-4, 4));
+                }
+                break;
+            }
+            default: {
+                const std::array<int, 8> palette = bc4_palette(endpoint_byte(rng, sign), endpoint_byte(rng, sign), sign);
+                for(u8& x : v) { x = clamp(palette[static_cast<u32>(rng.range(0, 7))] + rng.range(-1, 1)); }
+                break;
+            }
+            }
+            blocks.push_back(v);
+        }
+        return blocks;
+    }
+
+    // An image of 16 x count/16 blocks (count a multiple of 16): R block b is blocks[b], G block b is another of the
+    // blocks, A block b is blocks[b] again (for BC3 alpha). A signed image stores value - 127 as RGBA8_SNORM.
+    auto make_channel_image(const std::vector<Values>& blocks, bool sign) -> Image {
+        const auto n = static_cast<u32>(blocks.size());
+        Image image{64, n / 16 * 4, sign ? PixelType::RGBA8_SNORM : PixelType::RGBA8_UNORM};
+        for(u32 y = 0; y < image.height; ++y) {
+            for(u32 x = 0; x < image.width; ++x) {
+                const u32 b = (y / 4) * 16 + x / 4;
+                const u32 i = (y % 4) * 4 + x % 4;
+                const u8 r = blocks[b][i];
+                const u8 g = blocks[(b * 7 + 3) % n][i];
+                image.set_u8(x, y, {static_cast<u8>(sign ? r - 127 : r), static_cast<u8>(sign ? g - 127 : g), 0, sign ? u8{0} : r});
+            }
+        }
+        return image;
+    }
+
+    // The formats that use the single-channel encoder, with the channels it codes.
+    struct ChannelCase {
+        Format format;
+        u32 first;
+        u32 count;
+    };
+    constexpr std::array channel_cases = {ChannelCase{Format::BC4_UNORM, 0, 1}, ChannelCase{Format::BC4_SNORM, 0, 1}, ChannelCase{Format::BC5_UNORM, 0, 2},
+        ChannelCase{Format::BC5_SNORM, 0, 2}, ChannelCase{Format::BC3, 3, 1}};
+
+    // The squared error of every block in the channels the case codes. BC3 alpha is decoded with bcdec's BC4 path: the
+    // D3D rounding the encoder targets (bcdec's BC3 path truncates instead).
+    auto channel_errors(const ChannelCase& cc, const Image& image, Tier tier) -> std::vector<f64> {
+        const std::vector<u8> bytes = encode(cc.format, image, {.tier = tier});
+        Decoded decoded = decode(cc.format, bytes, image.width, image.height);
+        if(cc.format == Format::BC3) {
+            const u32 bw = slop::blocks_for(image.width);
+            for(u32 b = 0; b < bw * slop::blocks_for(image.height); ++b) {
+                std::array<u8, 16> alpha = {};
+                bcdec_bc4(bytes.data() + static_cast<std::size_t>(b) * 16, alpha.data(), 4, 0);
+                for(u32 i = 0; i < 16; ++i) {
+                    const std::size_t x = (b % bw) * 4 + i % 4;
+                    const std::size_t y = (b / bw) * 4 + i / 4;
+                    decoded.values[(y * decoded.width + x) * 4 + 3] = alpha[i];
+                }
+            }
+        }
+        return block_errors(image, decoded, cc.first, cc.count);
+    }
+
+    // The least squared error any of the 65536 endpoint byte pairs gives each block, as bcdec decodes them.
+    auto bc4_optimum(const std::vector<Values>& blocks, bool sign) -> std::vector<f64> {
+        std::vector<u32> best(blocks.size(), std::numeric_limits<u32>::max());
+        std::array<u32, 256> least = {};  // per value: the least squared distance to a palette entry
+        for(u32 pair = 0; pair < 65536; ++pair) {
+            const std::array<int, 8> palette = bc4_palette(static_cast<u8>(pair), static_cast<u8>(pair >> 8), sign);
+            for(int v = 0; v < 256; ++v) {
+                u32 m = std::numeric_limits<u32>::max();
+                for(const int p : palette) { m = std::min(m, static_cast<u32>((v - p) * (v - p))); }
+                least[static_cast<u32>(v)] = m;
+            }
+            for(std::size_t b = 0; b < blocks.size(); ++b) {
+                u32 sum = 0;
+                for(const u8 v : blocks[b]) { sum += least[v]; }
+                best[b] = std::min(best[b], sum);
+            }
+        }
+        return {best.begin(), best.end()};
+    }
 }
 
 TEST_CASE("version and format table") {
-    CHECK(std::string{slop::version()} == "0.3.0");
+    CHECK(std::string{slop::version()} == "0.4.0");
     CHECK(SLOP_VERSION_MAJOR == 0);
-    CHECK(SLOP_VERSION_MINOR == 3);
+    CHECK(SLOP_VERSION_MINOR == 4);
     CHECK(SLOP_VERSION_PATCH == 0);
     std::set<std::string> names;
     for(const Format format : slop::all_formats) {
@@ -616,14 +762,11 @@ TEST_CASE("tiers have names; tiers past Production read as Production") {
         CAPTURE(format_name(format));
         CHECK(encode(format, image, {.tier = static_cast<Tier>(99)}) == encode(format, image, {.tier = Tier::Production}));
     }
-    // BC4 and BC7 take the same path from Fast up for now (the BC1-BC3 colour encoder does more at every tier).
-    for(const Format format : {Format::BC4_UNORM, Format::BC7}) {
-        CAPTURE(format_name(format));
-        const auto fast = encode(format, image, {.tier = Tier::Fast});
-        for(const Tier tier : {Tier::Balanced, Tier::High, Tier::Production}) {
-            CAPTURE(slop::tier_name(tier));
-            CHECK(encode(format, image, {.tier = tier}) == fast);
-        }
+    // BC7 takes the same path from Fast up for now (the BC1-BC5 encoders do more at every tier).
+    const auto fast = encode(Format::BC7, image, {.tier = Tier::Fast});
+    for(const Tier tier : {Tier::Balanced, Tier::High, Tier::Production}) {
+        CAPTURE(slop::tier_name(tier));
+        CHECK(encode(Format::BC7, image, {.tier = tier}) == fast);
     }
 }
 
@@ -682,7 +825,7 @@ TEST_CASE("solid blocks") {
                 for(u32 y = 0; y < 4; ++y) {
                     for(u32 x = 0; x < 4; ++x) { image.set_u8(x, y, {stored, other, 0, 0}); }
                 }
-                for(const Tier tier : {Tier::Realtime, Tier::Fast}) {
+                for(const Tier tier : slop::all_tiers) {
                     const Decoded d = decode(format, encode(format, image, {.tier = tier}), 4, 4);
                     all = all && std::isinf(psnr(image, d, 0, color_channels(format)));
                 }
@@ -1071,6 +1214,164 @@ TEST_CASE("BC1-BC3 colour: blocks of one decoded 4-colour palette are lossless a
             CAPTURE(std::string{slop::tier_name(tier)});
             const std::vector<f64> errors = block_errors(image, decode(format, encode(format, image, {.tier = tier}), image.width, image.height));
             CHECK(std::count_if(errors.begin(), errors.end(), [](f64 e) { return e > 0.0; }) == 0);
+        }
+    }
+}
+
+TEST_CASE("BC4, BC5 and BC3 alpha: a later tier never raises the error of any block") {
+    Lcg rng{21};
+    for(const bool sign : {false, true}) {
+        CAPTURE(sign);
+        const int max = sign ? 254 : 255;
+        std::vector<Values> shallow;  // a few code values over many pixels
+        for(u32 b = 0; b < 64; ++b) {
+            Values v = {};
+            for(u32 i = 0; i < 16; ++i) { v[i] = static_cast<u8>(96 + ((b % 16) * 4 + i % 4) / 6 + b / 16 + i / 8); }
+            shallow.push_back(v);
+        }
+        std::vector<Values> noise;
+        for(u32 b = 0; b < 64; ++b) {
+            Values v = {};
+            for(u8& x : v) { x = static_cast<u8>(rng.range(0, max)); }
+            noise.push_back(v);
+        }
+        std::vector<Values> extremes;  // 0 and max next to a cluster
+        for(u32 b = 0; b < 64; ++b) {
+            const int c = rng.range(1, max - 1);
+            const int w = rng.range(0, 12);
+            Values v = {};
+            for(u32 i = 0; i < 16; ++i) {
+                const int pick = rng.range(0, 4);
+                v[i] = pick == 0 ? u8{0} : pick == 1 ? static_cast<u8>(max) : static_cast<u8>(std::clamp(c + rng.range(-w, w), 0, max));
+            }
+            extremes.push_back(v);
+        }
+        std::vector<Values> palettes;  // drawn from decoded palettes of either mode
+        for(u32 b = 0; b < 64; ++b) {
+            const std::array<int, 8> palette = bc4_palette(endpoint_byte(rng, sign), endpoint_byte(rng, sign), sign);
+            Values v = {};
+            for(u8& x : v) { x = static_cast<u8>(palette[static_cast<u32>(rng.range(0, 7))]); }
+            palettes.push_back(v);
+        }
+        const std::vector<Image> images = {make_ldr(32, 32, sign ? PixelType::RGBA8_SNORM : PixelType::RGBA8_UNORM), make_channel_image(shallow, sign),
+            make_channel_image(noise, sign), make_channel_image(extremes, sign), make_channel_image(palettes, sign),
+            make_channel_image(varied_blocks(rng, sign, 256), sign)};
+        for(const ChannelCase& cc : channel_cases) {
+            if(is_signed(cc.format) != sign) { continue; }
+            CAPTURE(format_name(cc.format));
+            for(std::size_t n = 0; n < images.size(); ++n) {
+                CAPTURE(n);
+                std::vector<f64> previous;
+                for(const Tier tier : slop::all_tiers) {
+                    CAPTURE(std::string{slop::tier_name(tier)});
+                    const std::vector<f64> errors = channel_errors(cc, images[n], tier);
+                    if(!previous.empty()) {
+                        std::size_t raised = 0;
+                        for(std::size_t b = 0; b < errors.size(); ++b) { raised += errors[b] > previous[b] ? 1 : 0; }
+                        CHECK(raised == 0);
+                    }
+                    previous = errors;
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("BC4, BC5 and BC3 alpha: blocks that some endpoints code exactly are lossless at every tier") {
+    Lcg rng{23};
+    for(const bool sign : {false, true}) {
+        CAPTURE(sign);
+        const int max = sign ? 254 : 255;
+        // Each block takes its pixels from a set of values that one endpoint pair covers.
+        const auto from = [&](const std::vector<int>& set, const std::vector<int>& required) {
+            Values v = {};
+            for(u8& x : v) { x = static_cast<u8>(set[static_cast<u32>(rng.range(0, static_cast<int>(set.size()) - 1))]); }
+            for(std::size_t r = 0; r < required.size(); ++r) { v[r * 5] = static_cast<u8>(required[r]); }
+            return v;
+        };
+        std::vector<Values> two;  // at most 2 distinct values
+        for(u32 b = 0; b < 256; ++b) {
+            const int a = rng.range(0, max);
+            const int c = b % 4 == 0 ? a : b % 4 == 1 ? std::clamp(a + rng.range(-3, 3), 0, max) : rng.range(0, max);
+            two.push_back(from({a, c}, {}));
+        }
+        std::vector<Values> extremes;  // 0, max and at most 2 other values
+        for(u32 b = 0; b < 256; ++b) {
+            std::vector<int> set = {0, max};
+            for(u32 k = 0; k < b % 3; ++k) { set.push_back(rng.range(0, max)); }
+            extremes.push_back(from(set, {}));
+        }
+        std::vector<Values> palettes;  // one decoded 8-value palette, both endpoints used
+        while(palettes.size() < 256) {
+            const u8 e0 = endpoint_byte(rng, sign);
+            const u8 e1 = endpoint_byte(rng, sign);
+            if((sign ? static_cast<int>(static_cast<i8>(e0)) <= static_cast<i8>(e1) : e0 <= e1)) { continue; }
+            const std::array<int, 8> palette = bc4_palette(e0, e1, sign);
+            palettes.push_back(from({palette.begin(), palette.end()}, {palette[0], palette[1]}));
+        }
+        for(const std::vector<Values>* set : {&two, &extremes, &palettes}) {
+            const Image image = make_channel_image(*set, sign);
+            for(const ChannelCase& cc : channel_cases) {
+                if(is_signed(cc.format) != sign) { continue; }
+                CAPTURE(format_name(cc.format));
+                for(const Tier tier : slop::all_tiers) {
+                    CAPTURE(std::string{slop::tier_name(tier)});
+                    const std::vector<f64> errors = channel_errors(cc, image, tier);
+                    std::size_t lossy = 0;
+                    for(std::size_t b = 0; b < errors.size(); ++b) {
+                        if(errors[b] > 0.0) {
+                            ++lossy;
+                            if(lossy <= 4) {
+                                std::string values;
+                                for(const u8 x : (*set)[b]) { values += std::to_string(int{x}) + " "; }
+                                MESSAGE("block ", b, " (unsigned domain): ", values, "error ", errors[b]);
+                            }
+                        }
+                    }
+                    CHECK(lossy == 0);
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("BC4: each tier comes within its margin of the best endpoints, over every byte pair") {
+    // The margins in dB of total squared error over the optimum. The tiers aim at 0.05 (Balanced), 0.01 (High) and
+    // 0.002 (Production) on real masks and normal maps. These blocks are harder for the two below Production: every
+    // eighth is noise over the whole range, and a quarter come from a decoded palette whose endpoints they need not use
+    // (a block encoded before), with optima far outside their range. Measured: Balanced 0.17 (UNORM) and 0.27 (SNORM),
+    // High 0 and 0.15, Production 0 and 0.0004.
+    struct Margin {
+        Tier tier;
+        f64 db;
+    };
+    constexpr std::array margins = {Margin{Tier::Balanced, 0.3}, Margin{Tier::High, 0.2}, Margin{Tier::Production, 0.002}};
+    Lcg rng{25};
+    for(const bool sign : {false, true}) {
+        CAPTURE(sign);
+        const std::vector<Values> blocks = varied_blocks(rng, sign, 208);
+        const std::vector<f64> optimum = bc4_optimum(blocks, sign);
+        f64 optimum_total = 0;
+        for(const f64 e : optimum) { optimum_total += e; }
+        const Image image = make_channel_image(blocks, sign);
+        const ChannelCase cc{sign ? Format::BC4_SNORM : Format::BC4_UNORM, 0, 1};
+        for(const Tier tier : slop::all_tiers) {
+            CAPTURE(std::string{slop::tier_name(tier)});
+            const std::vector<f64> errors = channel_errors(cc, image, tier);
+            f64 total = 0;
+            std::size_t below = 0;
+            std::size_t optimal = 0;
+            for(std::size_t b = 0; b < blocks.size(); ++b) {
+                total += errors[b];
+                below += errors[b] < optimum[b] ? 1 : 0;
+                optimal += errors[b] == optimum[b] ? 1 : 0;
+            }
+            CHECK(below == 0);  // nothing beats every byte pair: checks the oracle
+            const f64 gap = 10.0 * std::log10(total / optimum_total);
+            MESSAGE(std::string{slop::tier_name(tier)}, (sign ? " snorm" : " unorm"), ": ", gap, " dB over the optimum, ", optimal, " of ", blocks.size(), " blocks optimal");
+            for(const Margin& m : margins) {
+                if(m.tier == tier) { CHECK(gap <= m.db); }
+            }
         }
     }
 }

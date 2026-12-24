@@ -70,61 +70,75 @@ namespace slop {
             }
             BlockRgba8 block{};
             load_block_bytes(surface, pitch, bx, by, block.data());
-            switch(format) {
-            case Format::BC1:
-            case Format::BC2:
-            case Format::BC3: break;  // encode_color_rows
-            case Format::BC4_UNORM:
-            case Format::BC4_SNORM: encode_bc4_block(channel_of(block, 0, format == Format::BC4_SNORM), format == Format::BC4_SNORM, settings.tier, out); break;
-            case Format::BC5_UNORM:
-            case Format::BC5_SNORM: {
-                const bool is_signed = format == Format::BC5_SNORM;
-                encode_bc4_block(channel_of(block, 0, is_signed), is_signed, settings.tier, out);
-                encode_bc4_block(channel_of(block, 1, is_signed), is_signed, settings.tier, out + 8);
-            } break;
-            case Format::BC7: encode_bc7_block(block, settings, out); break;
-            case Format::BC6H_UF16:
-            case Format::BC6H_SF16: break;  // handled above
-            }
+            encode_bc7_block(block, settings, out);  // BC1-BC5 go through encode_color_rows / encode_channel_rows
         }
 
         // BC1, BC2 and BC3: the blocks of rows first_row .. first_row + rows - 1 in raster order, in runs of up to
         // color_run blocks, so the colour kernel fills its vectors (one block per lane) and can pack the blocks that
-        // need its slower stages together. The alpha half of BC2 / BC3 is encoded block by block.
+        // need its slower stages together. BC2's alpha is encoded block by block, BC3's once per run.
         constexpr u32 color_run = 256;
 
         void encode_color_rows(Format format, const Surface& surface, std::size_t pitch, u32 first_row, u32 rows, u32 columns, const Settings& settings, u8* out) {
             const bool alpha = format != Format::BC1;
             const std::size_t block_bytes = alpha ? 16 : 8;
             const std::size_t total = static_cast<std::size_t>(rows) * columns;
-            std::array<u32, color_run * 16> pixels;  // 16 KB
+            const ChannelParams alpha_params = make_channel_params(settings.tier, false);
+            std::array<u32, color_run * 16> pixels;      // 16 KB
+            std::array<u8, color_run * 16> alpha_values;  // 4 KB
             u32 bx = 0;
             u32 by = first_row;
+            BlockRowWords source(surface, pitch, by);
             for(std::size_t start = 0; start < total; start += color_run) {
                 const auto count = static_cast<u32>(total - start < color_run ? total - start : color_run);
                 u8* dst = out + start * block_bytes;
                 for(u32 b = 0; b < count; ++b) {
-                    BlockRgba8 block;
-                    load_block_bytes(surface, pitch, bx, by, block.data());
-                    if constexpr(std::endian::native == std::endian::little) {
-                        std::memcpy(&pixels[b * 16], block.data(), 64);  // R in the low byte
-                    } else {
-                        for(u32 i = 0; i < 16; ++i) {
-                            const u8* p = block.data() + i * 4;
-                            pixels[b * 16 + i] = u32{p[0]} | (u32{p[1]} << 8) | (u32{p[2]} << 16) | (u32{p[3]} << 24);
-                        }
-                    }
+                    u32* block = &pixels[b * 16];
+                    source.load(bx, block);
                     if(format == Format::BC2) {
                         encode_bc2_alpha(block, dst + b * block_bytes);
                     } else if(format == Format::BC3) {
-                        encode_bc4_block(channel_of(block, 3, false), false, settings.tier, dst + b * block_bytes);
+                        channel_values(block, 3, false, &alpha_values[b * 16]);
                     }
                     if(++bx == columns) {
                         bx = 0;
-                        ++by;
+                        source = BlockRowWords(surface, pitch, ++by);
                     }
                 }
+                if(format == Format::BC3) { encode_channel_blocks(alpha_values.data(), count, alpha_params, dst, block_bytes); }
                 encode_color_blocks(pixels.data(), count, settings, alpha, alpha ? dst + 8 : dst, block_bytes);
+            }
+        }
+
+        // BC4 and BC5: the same raster order and runs, one call of the channel encoder per run and channel (BC5's R
+        // block first in each 16 bytes, then G).
+        constexpr u32 channel_run = 256;
+
+        void encode_channel_rows(Format format, const Surface& surface, std::size_t pitch, u32 first_row, u32 rows, u32 columns, const Settings& settings, u8* out) {
+            const bool snorm = format == Format::BC4_SNORM || format == Format::BC5_SNORM;
+            const bool two = format == Format::BC5_UNORM || format == Format::BC5_SNORM;
+            const std::size_t block_bytes = two ? 16 : 8;
+            const std::size_t total = static_cast<std::size_t>(rows) * columns;
+            const ChannelParams params = make_channel_params(settings.tier, snorm);
+            std::array<u8, channel_run * 16> red;    // 4 KB
+            std::array<u8, channel_run * 16> green;  // 4 KB
+            u32 bx = 0;
+            u32 by = first_row;
+            BlockRowWords source(surface, pitch, by);
+            for(std::size_t start = 0; start < total; start += channel_run) {
+                const auto count = static_cast<u32>(total - start < channel_run ? total - start : channel_run);
+                u8* dst = out + start * block_bytes;
+                for(u32 b = 0; b < count; ++b) {
+                    std::array<u32, 16> block;
+                    source.load(bx, block.data());
+                    channel_values(block.data(), 0, snorm, &red[b * 16]);
+                    if(two) { channel_values(block.data(), 1, snorm, &green[b * 16]); }
+                    if(++bx == columns) {
+                        bx = 0;
+                        source = BlockRowWords(surface, pitch, ++by);
+                    }
+                }
+                encode_channel_blocks(red.data(), count, params, dst, block_bytes);
+                if(two) { encode_channel_blocks(green.data(), count, params, dst + 8, block_bytes); }
             }
         }
     }
@@ -195,11 +209,15 @@ namespace slop {
             encode_color_rows(format, surface, pitch, first_block_row, block_row_count, columns, settings, dst);
             return Status::Ok;
         }
+        if(format == Format::BC4_UNORM || format == Format::BC4_SNORM || format == Format::BC5_UNORM || format == Format::BC5_SNORM) {
+            encode_channel_rows(format, surface, pitch, first_block_row, block_row_count, columns, settings, dst);
+            return Status::Ok;
+        }
         for(u32 by = first_block_row; by < first_block_row + block_row_count; ++by) {
             for(u32 bx = 0; bx < columns; ++bx, dst += block_bytes) { encode_block(format, surface, pitch, bx, by, settings, dst); }
         }
         return Status::Ok;
     }
 
-    auto version() noexcept -> const char* { return "0.3.0"; }
+    auto version() noexcept -> const char* { return "0.4.0"; }
 }

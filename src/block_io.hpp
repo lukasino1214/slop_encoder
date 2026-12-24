@@ -48,15 +48,30 @@ namespace slop::detail {
         }
     }
 
-    // One channel of an RGBA8 block as integers: unorm 0..255, or snorm -127..127 (-128 read as -127).
-    [[nodiscard]] inline auto channel_of(const BlockRgba8& block, u32 channel, bool is_signed) -> BlockChannel {
-        BlockChannel values{};
-        for(u32 i = 0; i < 16; ++i) {
-            const u8 byte = block[i * 4 + channel];
-            values[i] = is_signed ? std::max<i32>(static_cast<i8>(byte), -127) : static_cast<i32>(byte);
+    // The RGBA8 blocks (unorm or snorm bytes, unchanged) of one block row, as 16 words each with R in the low byte: the
+    // input of the colour kernel and the channel encoder. The 4 (edge-clamped) pixel rows are found once per block row.
+    struct BlockRowWords {
+        std::array<const u8*, 4> row = {};
+        u32 width = 0;
+
+        BlockRowWords(const Surface& s, std::size_t pitch, u32 by) : width(s.width) {
+            for(u32 i = 0; i < 4; ++i) { row[i] = static_cast<const u8*>(s.pixels) + (static_cast<std::size_t>(std::min(by * 4 + i, s.height - 1)) * pitch); }
         }
-        return values;
-    }
+
+        void load(u32 bx, u32* out16) const {
+            const u32 x0 = bx * 4;
+            if(x0 + 4 <= width) {
+                for(u32 i = 0; i < 4; ++i) { std::memcpy(out16 + (i * 4), row[i] + (static_cast<std::size_t>(x0) * 4), 16); }
+            } else {
+                for(u32 i = 0; i < 4; ++i) {
+                    for(u32 c = 0; c < 4; ++c) { std::memcpy(out16 + (i * 4) + c, row[i] + (static_cast<std::size_t>(std::min(x0 + c, width - 1)) * 4), 4); }
+                }
+            }
+            if constexpr(std::endian::native == std::endian::big) {
+                for(u32 i = 0; i < 16; ++i) { out16[i] = std::byteswap(out16[i]); }
+            }
+        }
+    };
 
     // RGB of a float block as half floats (raw bits), made representable in the target format:
     //   unsigned: NaN and negatives become +0, values above 65504 (and +inf) become 65504;
