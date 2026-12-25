@@ -52,9 +52,11 @@ include(cmake/xsimd.cmake)
 # The BC1-BC3 colour encoder, the BC4/BC5 channel encoder (also BC3's alpha) and the BC6H encoder are each one kernel
 # (src/bc1_kernel.hpp, src/bc4_kernel.hpp, src/bc6h_kernel.hpp) compiled once per instruction set; src/kernel_isa.cpp
 # picks the widest one the CPU supports at run time. Every instruction set gives the same bytes. On x86-64 the kernels
-# are SSE4.2, AVX2, AVX-512 and AVX-512 VNNI (a CPU without SSE4.2 gets Status::UnsupportedCpu for BC1-BC5, and BC6H's
-# scalar encoder); elsewhere there is one, for the compiler's default instruction set.
+# are SSE4.2, AVX2, AVX-512 and AVX-512 VNNI, and for BC6H also AVX-VNNI (AVX2 with VEX vpdpwssd; BC1-BC5 run their AVX2
+# kernel there). A CPU without SSE4.2 gets Status::UnsupportedCpu for BC1-BC5, and BC6H's scalar encoder. Elsewhere
+# there is one, for the compiler's default instruction set.
 set(SLOP_KERNELS bc1 bc4 bc6h)
+set(SLOP_KERNELS_avxvnni bc6h)  # the kernels of an instruction set, when not all of them
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x64)$")
     set(SLOP_KERNELS_X86 1)
     if(MSVC AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
@@ -73,17 +75,22 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x64)$")
         endif()
         set(SLOP_KERNEL_OWN_FLAGS OFF)
     else()
-        set(SLOP_KERNEL_ISAS sse42 avx2 avx512 avx512vnni)
+        set(SLOP_KERNEL_ISAS sse42 avx2 avxvnni avx512 avx512vnni)
         set(SLOP_KERNEL_OWN_FLAGS ON)
         set(_slop_flags_sse42 -msse4.2)
         set(_slop_flags_avx2 -mavx2)
+        set(_slop_flags_avxvnni -mavx2 -mavxvnni)  # (no -mfma: xsimd's avxvnni is then avx2 plus vpdpwssd)
         set(_slop_flags_avx512 -mavx512f -mavx512cd -mavx512bw -mavx512dq -mavx512vl)
         set(_slop_flags_avx512vnni ${_slop_flags_avx512} -mavx512vnni)
-        foreach(isa sse42 avx2 avx512 avx512vnni)
+        foreach(isa sse42 avx2 avxvnni avx512 avx512vnni)
             if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")  # clang-cl, which has no /arch:SSE4.2
                 list(TRANSFORM _slop_flags_${isa} PREPEND "/clang:")
             endif()
-            foreach(kernel ${SLOP_KERNELS})
+            set(_slop_kernels ${SLOP_KERNELS})
+            if(DEFINED SLOP_KERNELS_${isa})
+                set(_slop_kernels ${SLOP_KERNELS_${isa}})
+            endif()
+            foreach(kernel ${_slop_kernels})
                 set_source_files_properties("src/${kernel}_kernel_${isa}.cpp" PROPERTIES COMPILE_OPTIONS "${_slop_flags_${isa}}")
             endforeach()
         endforeach()
@@ -96,10 +103,14 @@ endif()
 # SLOP_KERNEL_<ISA> tells src/kernel_isa.cpp and the encoders which kernels the build has.
 set(SLOP_KERNEL_SOURCES "")
 set(SLOP_KERNEL_DEFINITIONS "")
-foreach(isa sse42 avx2 avx512 avx512vnni default)
+foreach(isa sse42 avx2 avxvnni avx512 avx512vnni default)
     string(TOUPPER "${isa}" _slop_isa)
     if(isa IN_LIST SLOP_KERNEL_ISAS)
-        foreach(kernel ${SLOP_KERNELS})
+        set(_slop_kernels ${SLOP_KERNELS})
+        if(DEFINED SLOP_KERNELS_${isa})
+            set(_slop_kernels ${SLOP_KERNELS_${isa}})
+        endif()
+        foreach(kernel ${_slop_kernels})
             list(APPEND SLOP_KERNEL_SOURCES "src/${kernel}_kernel_${isa}.cpp")
         endforeach()
         list(APPEND SLOP_KERNEL_DEFINITIONS "SLOP_KERNEL_${_slop_isa}=1")

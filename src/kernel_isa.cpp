@@ -11,6 +11,7 @@ namespace slop::detail {
         switch(isa) {
         case Isa::Sse42: return "sse4.2";
         case Isa::Avx2: return "avx2";
+        case Isa::AvxVnni: return "avxvnni";
         case Isa::Avx512: return "avx512";
         case Isa::Avx512Vnni: return "avx512vnni";
         case Isa::Default: return "default";
@@ -20,7 +21,8 @@ namespace slop::detail {
 
     auto isa_available(Isa isa) -> bool {
         // The kernels this build has, in Isa order (CMakeLists.txt: cl.exe builds only those its /arch covers).
-        constexpr bool built[] = {SLOP_KERNEL_SSE42 != 0, SLOP_KERNEL_AVX2 != 0, SLOP_KERNEL_AVX512 != 0, SLOP_KERNEL_AVX512VNNI != 0, SLOP_KERNEL_DEFAULT != 0};
+        constexpr bool built[] = {SLOP_KERNEL_SSE42 != 0, SLOP_KERNEL_AVX2 != 0, SLOP_KERNEL_AVXVNNI != 0, SLOP_KERNEL_AVX512 != 0, SLOP_KERNEL_AVX512VNNI != 0, SLOP_KERNEL_DEFAULT != 0};
+        static_assert(std::size(built) == all_isas.size());
         if(!built[static_cast<u8>(isa)]) { return false; }
 #if SLOP_KERNELS_X86
         const auto cpu = xsimd::available_architectures();
@@ -28,6 +30,7 @@ namespace slop::detail {
         switch(isa) {
         case Isa::Sse42: return cpu.sse4_2 != 0;
         case Isa::Avx2: return cpu.avx2 != 0;
+        case Isa::AvxVnni: return cpu.avx2 != 0 && cpu.avxvnni != 0;
         case Isa::Avx512: return avx512;
         case Isa::Avx512Vnni: return avx512 && cpu.avx512vnni_bw != 0;
         case Isa::Default: return false;
@@ -40,7 +43,7 @@ namespace slop::detail {
 
     auto best_isa() -> Isa {
         static const Isa best = [] {
-            for(const Isa isa : {Isa::Avx512Vnni, Isa::Avx512, Isa::Avx2, Isa::Sse42, Isa::Default}) {
+            for(const Isa isa : {Isa::Avx512Vnni, Isa::Avx512, Isa::AvxVnni, Isa::Avx2, Isa::Sse42, Isa::Default}) {
                 if(isa_available(isa)) { return isa; }
             }
             return Isa::Default;

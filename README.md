@@ -41,8 +41,8 @@ const slop::Status status = slop::encode(slop::Format::BC7, surface, out, {.tier
   scalar encoder, with the same bytes) and BC7 still work.
 - The library never starts threads. For several threads, call `encode_rows()` on bands of block rows. Its output is
   byte-identical to the same part of `encode()`.
-- The library allocates nothing. An encode uses up to about 125 KB of stack: BC6H with the AVX-512 kernels (about
-  85 KB with AVX2), BC1–BC3 up to about 90 KB, the other formats less.
+- The library allocates nothing. An encode uses up to about 131 KB of stack: BC6H with the AVX-512 kernels (about
+  88 KB with AVX2) and BC7 Production, BC1–BC3 up to about 90 KB, the other formats less.
 - The same input, options and build always give the same bytes. BC1–BC6H also give the same bytes on every
   instruction set the library picks at run time (see below), so their output does not depend on the CPU.
 
@@ -100,11 +100,11 @@ for the encoders slopbench does not build. slop's speed before the kernels (0.5.
 
 | Encoder | Mpix/s | mPSNR | log-RMSE | block p1 | HDR-FLIP |
 |---|---|---|---|---|---|
-| slop Realtime | 75.6 (30.5) | 48.31 | 0.0108 | 38.39 | 0.0206 |
-| slop Fast | 31.3 (13.1) | 50.18 | 0.0078 | 40.24 | 0.0171 |
-| slop Balanced | 9.52 (3.27) | 50.49 | 0.0075 | 40.67 | 0.0162 |
-| slop High | 2.89 (1.69) | 50.60 | 0.0074 | 40.79 | 0.0155 |
-| slop Production | 1.21 (0.55) | 50.71 | 0.0073 | 40.93 | 0.0153 |
+| slop Realtime | 88.3 (30.5) | 48.31 | 0.0108 | 38.39 | 0.0206 |
+| slop Fast | 36.7 (13.1) | 50.18 | 0.0078 | 40.24 | 0.0171 |
+| slop Balanced | 11.1 (3.27) | 50.49 | 0.0075 | 40.67 | 0.0162 |
+| slop High | 3.05 (1.69) | 50.60 | 0.0074 | 40.79 | 0.0155 |
+| slop Production | 1.28 (0.55) | 50.71 | 0.0073 | 40.93 | 0.0153 |
 | ispc_tc veryfast | 123 | 48.18 | 0.0110 | 38.21 | 0.0213 |
 | ispc_tc basic | 6.21 | 50.12 | 0.0078 | 40.25 | 0.0176 |
 | ispc_tc veryslow (texbench) | 0.59 | 50.23 | 0.0077 | | |
@@ -113,8 +113,8 @@ for the encoders slopbench does not build. slop's speed before the kernels (0.5.
 | cvtt default (texbench) | 0.07 | 49.66 | 0.0070 | | |
 
 - Every slop tier is on the merged speed/mPSNR front; ispc_tc veryfast is the only other encoder on it. Production
-  scores above cvtt fast, the best of texbench's survey, at 9× its speed. Alone on a pinned core (`--core 30`),
-  Realtime runs at 80 Mpix/s.
+  scores above cvtt fast, the best of texbench's survey, at about 10× its speed. Alone on a pinned core (`--core 30`),
+  Realtime runs at 119 Mpix/s.
 - On each `synthetic_hdr` image, Realtime beats ispc_tc veryfast and Balanced and up beat ispc_tc basic; every tier
   codes `hdr_steps` losslessly. The category means there are not comparable: `summarize.py` leaves lossless images
   (inf) out of the mean.
@@ -199,9 +199,9 @@ How BC1–BC3 colour runs:
 - With integer channel weights of at most 16 in all (the uniform metric is 1, 1, 1), index selection computes the
   error with 16-bit integer multiply-adds: `pmaddwd`, `vpdpwssd` with VNNI, `smull` pairs on NEON. Every value is an
   integer below 2^24, so the result equals the float error exactly. The other weights use the float path.
-- With cl.exe, AVX2 is built only with `SLOP_NATIVE` and AVX-512 (with or without VNNI) never. A kernel compiled for
-  a newer CPU than the rest of the library is safe only if the standard library functions its file emits are not (the
-  linker keeps one copy of each for the whole program). Clang can compile those for the baseline
+- With cl.exe, AVX2 is built only with `SLOP_NATIVE`, and AVX-512 (with or without VNNI) and AVX-VNNI never. A kernel
+  compiled for a newer CPU than the rest of the library is safe only if the standard library functions its file emits
+  are not (the linker keeps one copy of each for the whole program). Clang can compile those for the baseline
   (src/bc1_kernel.hpp); cl.exe cannot. The SSE4.2 kernel needs no flags with cl.exe. The test `slop_kernel_objects`
   checks the kernel objects.
 - Balanced and above run as passes over runs of 256 blocks. Each stage packs just the blocks that need it into full
@@ -282,10 +282,20 @@ How BC6H runs:
   compiler's default elsewhere), picked at run time. On an x86-64 CPU without SSE4.2, the scalar encoder
   (src/bc6h.cpp) runs instead. Every kernel gives the scalar encoder's bytes, and the tests compare them block by
   block.
+- BC6H also has an AVX-VNNI kernel: AVX2 with the VEX `vpdpwssd` of Intel's cores from Alder Lake on, which lack
+  AVX-512. BC1–BC5 run their AVX2 kernel there. The Ryzen below has no AVX-VNNI, so that kernel is not measured. It
+  is tested there with `vpdpwssd` replaced by `vpmaddwd` and an add.
 - One block per lane for the fitting, the quantization, the shape ranking and every candidate's error: 16 blocks per
   vector with AVX-512, 8 with AVX2, 4 with SSE4.2. Shapes are tried in the order of their ranks only, so a block's
   state per shape lives in 12 rank slots. The stages' gates, the modes tried and the ladders of modes that reach a
   line's ends are per-lane masks, and a step runs when some lane needs it.
+- A vector loads each block's 48 halves as rows (`vpmovzxwd`) and transposes them. The per-lane table reads (a mode's
+  precision, a shape's pixels and anchor) are permutes (`vpermd`, `vpermt2d`), not gathers; SSE4.2 keeps the
+  gathers.
+- The quantizer divides each endpoint by 31 once. Every mode's step is 31 times a power of two, so each precision's
+  first estimate is that quotient times an exact power of two: the scalar encoder's division, bit for bit.
+- The shape ranking sums each shape's pixels along a prefix tree of the 32 pixel lists (158 additions per sum instead
+  of 226), and finds a rank only when a stage first tries it.
 - The work comes in passes over runs of 256 blocks: Realtime for every block, then the blocks that go on (error not
   0, or above Fast's gate), packed into full vectors.
 - The hill climbs of High and Production run one block at a time, its 16 pixels in the lanes (one AVX-512 vector, two
@@ -293,37 +303,42 @@ How BC6H runs:
   only moves that pass are judged in full.
 - When every channel weight is 1 (the uniform metric) and a block's pixels and palette entries lie within 2047 of each
   other in each channel (in the half's integer, as for nearly every block of the HDR images), the error is computed with
-  16-bit multiply-adds (`pmaddwd`, `vpdpwssd` with VNNI): every term is an integer below 2^24, so it equals the float
-  error exactly. Each vector checks the bound and otherwise uses the float path; the passes order the blocks by their
-  span so that the narrow ones share vectors. Other weights use the float path.
+  16-bit multiply-adds (`pmaddwd`, `vpdpwssd` with VNNI, `smull` pairs on NEON): every term is an integer below 2^24,
+  so it equals the float error exactly. Each vector checks the bound and otherwise uses the float path; the passes
+  order the blocks by their span so that the narrow ones share vectors. Other weights use the float path.
+- A pixel's nearest entry is the least of one unsigned key per entry: 256 e + k^2 (k from a square root), or with
+  VNNI 256 e + k, two `vpdpwssd` onto k. A candidate's total is the integer sum when it is at most 2^24, where every
+  float sum of the scalar encoder is exact too.
 - Channel weights that are not finite go to the scalar encoder.
 
-Speed of the BC6H kernels and of the scalar encoder, in Mpix/s (all give the same bytes):
+Speed of the BC6H kernels and of the scalar encoder, in Mpix/s (all give the same bytes), with 0.6.0's in brackets:
 - Measured with `slopbench kernels --modes bc6h,bc6hs` on the HDR blocks of `assets_quick` (4.2 Mpix).
-- One thread on the same Ryzen 9 7950X, best of two runs, the uniform metric.
+- One thread pinned to one core of the same Ryzen 9 7950X, best of two runs of each build taken in turn, the uniform
+  metric.
 - The scalar column is the scalar encoder of the same build, which `-march=native` lets the compiler vectorise for
-  AVX-512. Built for baseline x86-64 (`SLOP_NATIVE=OFF`), as it runs on the CPUs it serves (those without SSE4.2),
-  it reaches 26.9, 8.29, 1.95, 0.86 and 0.28 Mpix/s on UF16, Realtime to Production, and that build's SSE4.2 kernel
-  65.5, 16.6, 4.43, 1.59 and 0.59.
+  AVX-512; of its code only the block writer changed. Built for baseline x86-64 (`SLOP_NATIVE=OFF`), as it runs on
+  the CPUs it serves (those without SSE4.2), it reaches 27.3, 8.21, 1.92, 0.83 and 0.28 Mpix/s on UF16, Realtime to
+  Production, and that build's SSE4.2 kernel 72.5, 18.8, 4.91, 1.68 and 0.66.
 
 | UF16 | scalar | SSE4.2 | AVX2 | AVX-512 | AVX-512 VNNI |
 |---|---|---|---|---|---|
-| Realtime | 45.0 | 65.0 | 95.4 | 109 | 107 |
-| Fast | 14.1 | 17.1 | 29.2 | 37.4 | 37.3 |
-| Balanced | 3.60 | 4.99 | 8.75 | 11.0 | 11.0 |
-| High | 1.79 | 1.78 | 2.63 | 2.95 | 3.01 |
-| Production | 0.58 | 0.68 | 1.11 | 1.30 | 1.31 |
+| Realtime | 45.5 (44.0) | 83.9 (64.2) | 141 (92.9) | 167 (105) | 168 (105) |
+| Fast | 15.0 (14.6) | 20.8 (16.6) | 37.3 (28.6) | 44.5 (36.5) | 45.2 (35.6) |
+| Balanced | 3.62 (3.56) | 5.67 (4.83) | 10.7 (8.35) | 12.4 (10.7) | 12.8 (10.7) |
+| High | 1.77 (1.74) | 1.90 (1.71) | 2.83 (2.50) | 3.13 (2.84) | 3.23 (2.96) |
+| Production | 0.56 (0.58) | 0.76 (0.66) | 1.27 (1.06) | 1.40 (1.28) | 1.45 (1.28) |
 
 | SF16 | scalar | SSE4.2 | AVX2 | AVX-512 | AVX-512 VNNI |
 |---|---|---|---|---|---|
-| Realtime | 43.7 | 65.7 | 103 | 121 | 121 |
-| Fast | 14.6 | 16.9 | 29.6 | 37.7 | 37.9 |
-| Balanced | 3.63 | 4.71 | 8.50 | 10.4 | 10.4 |
-| High | 1.69 | 1.61 | 2.41 | 2.66 | 2.70 |
-| Production | 0.57 | 0.63 | 1.04 | 1.20 | 1.20 |
+| Realtime | 44.2 (44.2) | 77.7 (65.1) | 133 (103) | 156 (120) | 158 (119) |
+| Fast | 14.6 (14.8) | 20.0 (16.8) | 35.7 (29.4) | 41.8 (37.6) | 43.6 (37.6) |
+| Balanced | 3.55 (3.55) | 5.38 (4.61) | 9.91 (8.25) | 11.7 (10.3) | 12.1 (10.1) |
+| High | 1.66 (1.66) | 1.61 (1.55) | 2.40 (2.34) | 2.80 (2.59) | 2.92 (2.65) |
+| Production | 0.56 (0.56) | 0.70 (0.61) | 1.16 (1.02) | 1.33 (1.18) | 1.37 (1.19) |
 
 - The hill climbs (High and Production) gain the least: they run one block at a time, so a vector holds only one
-  block's 16 pixels, and the scalar encoder already had those in its vectors.
+  block's 16 pixels, and the scalar encoder already had those in its vectors. They take about 70% of High's time with
+  AVX-512.
 
 The rules for every format:
 - Index selection always minimises the weighted error against the decoder's exact rounding (bcdec / D3D).

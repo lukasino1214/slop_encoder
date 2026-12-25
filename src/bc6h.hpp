@@ -79,12 +79,14 @@ namespace slop::detail {
 
         // The kernels (src/bc6h_kernel_<isa>.cpp), each compiled for its instruction set. Calls of up to `chunk` blocks
         // keep their state on the stack: 17 KB for the chunk, and the lanes' state, which grows with the vector width
-        // (36 KB for AVX-512). A call peaks at about 100 KB of stack with AVX-512, 60 KB with AVX2 (scalar: 10 KB).
+        // (38 KB for AVX-512). A call peaks at about 106 KB of stack with AVX-512, 63 KB with AVX2, 42 KB with SSE4.2
+        // (scalar: 10 KB).
         inline constexpr u32 chunk = 256;
         void encode_bc6h_blocks_sse42(const u16* halves, u32 count, const KernelParams& params, u8* out);
         void encode_bc6h_blocks_avx2(const u16* halves, u32 count, const KernelParams& params, u8* out);
         void encode_bc6h_blocks_avx512(const u16* halves, u32 count, const KernelParams& params, u8* out);
         void encode_bc6h_blocks_avx512vnni(const u16* halves, u32 count, const KernelParams& params, u8* out);
+        void encode_bc6h_blocks_avxvnni(const u16* halves, u32 count, const KernelParams& params, u8* out);
         void encode_bc6h_blocks_default(const u16* halves, u32 count, const KernelParams& params, u8* out);
 
 #if defined(SLOP_KERNEL_PROFILE)

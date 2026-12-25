@@ -41,7 +41,7 @@ namespace slop::detail {
             if(isa == Isa::Sse42) { encode_color_blocks_sse42(pixels, count, params, out, stride); }
 #endif
 #if SLOP_KERNEL_AVX2
-            if(isa == Isa::Avx2) { encode_color_blocks_avx2(pixels, count, params, out, stride); }
+            if(isa == Isa::Avx2 || isa == Isa::AvxVnni) { encode_color_blocks_avx2(pixels, count, params, out, stride); }  // (no kernel of its own)
 #endif
 #if SLOP_KERNEL_AVX512
             if(isa == Isa::Avx512) { encode_color_blocks_avx512(pixels, count, params, out, stride); }

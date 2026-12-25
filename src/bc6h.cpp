@@ -2,6 +2,8 @@
 #include "bc6h_tables.hpp"
 #include "bc6h_tuning.hpp"
 
+#include <utility>
+
 // The BC6H encoder (see bc6h.hpp for the tiers): the scalar encoder, a block at a time, and the dispatch to the SIMD
 // kernels (src/bc6h_kernel.hpp), which give the same bytes.
 //
@@ -454,48 +456,64 @@ namespace slop::detail {
         }
         static_assert(reverse_bits(0b110100u, 6) == 0b001011u && reverse_bits(1u, 1) == 1u);
 
-        void write(const Candidate& c, const std::array<u8, 16>& index, u8* out16) {
-            const Mode& m = modes[c.mode];
-            const auto mask = [](u32 bits) { return bits >= 32 ? ~0u : (1u << bits) - 1u; };
-            std::array<u32, 13> field{};
-            const u32 ends = 2u * m.regions;
-            for(u32 e = 0; e < ends; ++e) {
+        // Mode M's block, its runs unrolled: every run's field, bits and place are constants. q[e][ch] is endpoint e's
+        // field of channel ch (as Fields or i32[4][3]); index[i] the index of pixel i.
+        template<u32 M, class Q>
+        void write_mode(u32 shape, const Q& q, const u8* index, u8* out16) {
+            constexpr Mode m = modes[M];
+            constexpr auto mask = [](u32 bits) { return bits >= 32 ? ~0u : (1u << bits) - 1u; };
+            u32 field[13];
+            for(u32 e = 0; e < 2u * m.regions; ++e) {
                 for(u32 ch = 0; ch < 3; ++ch) {
                     const bool delta = m.transformed && e != 0;
-                    const i32 value = delta ? c.q[e][ch] - c.q[0][ch] : c.q[e][ch];
-                    field[(e * 3) + ch] = static_cast<u32>(value) & mask(delta ? m.delta_bits[ch] : m.base_bits);
+                    const i32 value = delta ? q[e][ch] - q[0][ch] : q[e][ch];
+                    field[(e * 3) + ch] = static_cast<u32>(value) & (delta ? mask(m.delta_bits[ch]) : mask(m.base_bits));
                 }
             }
-            field[bc6h::field_d] = c.shape;
+            field[bc6h::field_d] = shape;
             // The 128 bits as lo (0 .. 63) and hi (64 .. 127).
             u64 lo = m.code;
             u64 hi = 0;
-            for(u32 r = 0; r < m.run_count; ++r) {
-                const bc6h::Run& run = m.runs[r];
-                u32 v = (field[run.field] >> run.lsb) & mask(run.count);
-                if(run.reversed) { v = reverse_bits(v, run.count); }  // highest bit first
-                const u32 at = layout.run[c.mode][r];
-                if(at >= 64) {
-                    hi |= static_cast<u64>(v) << (at - 64);
-                } else {
-                    lo |= static_cast<u64>(v) << at;
-                    if(at + run.count > 64) { hi |= static_cast<u64>(v) >> (64 - at); }
-                }
-            }
+            [&]<std::size_t... R>(std::index_sequence<R...>) {
+                const auto put = [&]<std::size_t r>(std::integral_constant<std::size_t, r>) {
+                    constexpr bc6h::Run run = m.runs[r];
+                    constexpr u32 at = layout.run[M][r];
+                    u32 v = (field[run.field] >> run.lsb) & mask(run.count);
+                    if constexpr(run.reversed) { v = reverse_bits(v, run.count); }  // highest bit first
+                    if constexpr(at >= 64) {
+                        hi |= static_cast<u64>(v) << (at - 64);
+                    } else {
+                        lo |= static_cast<u64>(v) << at;
+                        if constexpr(at + run.count > 64) { hi |= static_cast<u64>(v) >> (64 - at); }
+                    }
+                };
+                (put(std::integral_constant<std::size_t, R>{}), ...);
+            }(std::make_index_sequence<m.run_count>{});
             // The indices, after the header: an anchor's index has one bit fewer (its top bit is 0).
-            u64 bits = 0;
-            if(m.regions == 1) {
-                bits = index[0];
+            u64 bits = index[0];
+            if constexpr(m.regions == 1) {
                 for(u32 i = 1; i < 16; ++i) { bits |= static_cast<u64>(index[i]) << ((4 * i) - 1); }
             } else {
-                const u32 anchor = bc6h::anchor2[c.shape];
-                for(u32 i = 1; i < 16; ++i) { bits |= static_cast<u64>(index[i]) << ((3 * i) - 1 - (i > anchor ? 1 : 0)); }
-                bits |= index[0];
+                // Each index at 3 i - 1, then the bits above region 1's anchor (whose top bit is 0) down by one.
+                for(u32 i = 1; i < 16; ++i) { bits |= static_cast<u64>(index[i]) << ((3 * i) - 1); }
+                const u64 below = (u64{1} << ((3 * bc6h::anchor2[shape]) + 1)) - 1;
+                bits = (bits & below) | ((bits >> 1) & ~below);
             }
-            hi |= bits << (layout.indices[c.mode] - 64);
+            hi |= bits << (layout.indices[M] - 64);
             store_u64le(out16, lo, 8);
             store_u64le(out16 + 8, hi, 8);
         }
+
+        template<class Q>
+        void write_any(u32 mode, u32 shape, const Q& q, const u8* index, u8* out16) {
+            using Writer = void (*)(u32, const Q&, const u8*, u8*);
+            static constexpr auto writers = []<std::size_t... M>(std::index_sequence<M...>) {
+                return std::array<Writer, bc6h::mode_count>{&write_mode<static_cast<u32>(M), Q>...};
+            }(std::make_index_sequence<bc6h::mode_count>{});
+            writers[mode](shape, q, index, out16);
+        }
+
+        void write(const Candidate& c, const std::array<u8, 16>& index, u8* out16) { write_any(c.mode, c.shape, c.q, index.data(), out16); }
 
         // ---- Fitting -------------------------------------------------------------------------------------------------
 
@@ -1309,6 +1327,9 @@ namespace slop::detail {
 #if SLOP_KERNEL_AVX2
                 if(isa == Isa::Avx2) { encode_bc6h_blocks_avx2(h, n, k, o); }
 #endif
+#if SLOP_KERNEL_AVXVNNI
+                if(isa == Isa::AvxVnni) { encode_bc6h_blocks_avxvnni(h, n, k, o); }
+#endif
 #if SLOP_KERNEL_AVX512
                 if(isa == Isa::Avx512) { encode_bc6h_blocks_avx512(h, n, k, o); }
 #endif
@@ -1324,15 +1345,7 @@ namespace slop::detail {
             }
         }
 
-        void write_raw(u32 mode, u32 shape, const i32 (&fields)[4][3], const u8 (&index)[16], u8* out16) {
-            Candidate c{.mode = static_cast<u8>(mode), .shape = static_cast<u8>(shape)};
-            std::array<u8, 16> idx{};
-            for(u32 e = 0; e < 4; ++e) {
-                for(u32 ch = 0; ch < 3; ++ch) { c.q[e][ch] = fields[e][ch]; }
-            }
-            for(u32 i = 0; i < 16; ++i) { idx[i] = index[i]; }
-            write(c, idx, out16);
-        }
+        void write_raw(u32 mode, u32 shape, const i32 (&fields)[4][3], const u8 (&index)[16], u8* out16) { write_any(mode, shape, fields, index, out16); }
 
         void write_block(u32 mode, u32 shape, const Fields& fields, const std::array<u8, 16>& index, u8* out16) {
             write(Candidate{.mode = static_cast<u8>(mode), .shape = static_cast<u8>(shape), .q = fields}, index, out16);
