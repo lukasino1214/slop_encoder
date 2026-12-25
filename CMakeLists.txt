@@ -12,7 +12,7 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 option(SLOP_NATIVE "Compile with -march=native" ON)
 option(SLOP_BUILD_BENCH "Build slopbench, the benchmark harness, and its reference encoders" ON)
 option(SLOP_BUILD_TESTS "Build the library's unit tests" ON)
-option(SLOP_KERNEL_PROFILE "Count time-stamp cycles per stage of the BC1-BC5 kernels (for slopbench kernels; slower)" OFF)
+option(SLOP_KERNEL_PROFILE "Count time-stamp cycles per stage of the BC1-BC6H kernels (for slopbench kernels; slower)" OFF)
 
 # ---- Code generation -------------------------------------------------------
 # Applied to every target from here on (the library, the harness and every reference encoder), so all encoders are
@@ -49,12 +49,12 @@ endfunction()
 # No allocation, no threads: <slop/bc.hpp> is the whole interface. The one dependency, xsimd, is private.
 include(cmake/xsimd.cmake)
 
-# The BC1-BC3 colour encoder and the BC4/BC5 channel encoder (also BC3's alpha) are each one kernel (src/bc1_kernel.hpp,
-# src/bc4_kernel.hpp) compiled once per instruction set; src/kernel_isa.cpp picks the widest one the CPU supports at run
-# time. Every instruction set gives the same bytes. On x86-64 the kernels are SSE4.2, AVX2, AVX-512 and AVX-512 VNNI (a
-# CPU without SSE4.2 gets Status::UnsupportedCpu for BC1-BC5); elsewhere there is one, for the compiler's default
-# instruction set.
-set(SLOP_KERNELS bc1 bc4)
+# The BC1-BC3 colour encoder, the BC4/BC5 channel encoder (also BC3's alpha) and the BC6H encoder are each one kernel
+# (src/bc1_kernel.hpp, src/bc4_kernel.hpp, src/bc6h_kernel.hpp) compiled once per instruction set; src/kernel_isa.cpp
+# picks the widest one the CPU supports at run time. Every instruction set gives the same bytes. On x86-64 the kernels
+# are SSE4.2, AVX2, AVX-512 and AVX-512 VNNI (a CPU without SSE4.2 gets Status::UnsupportedCpu for BC1-BC5, and BC6H's
+# scalar encoder); elsewhere there is one, for the compiler's default instruction set.
+set(SLOP_KERNELS bc1 bc4 bc6h)
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x64)$")
     set(SLOP_KERNELS_X86 1)
     if(MSVC AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")

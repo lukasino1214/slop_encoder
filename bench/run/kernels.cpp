@@ -2,14 +2,18 @@
 #include <image/image.hpp>
 #include <platform/platform.hpp>
 
-// The library's internal kernel entry points (src/bc1.hpp, src/bc4.hpp; this file alone has src/ on its include path).
+// The library's internal kernel entry points (src/bc1.hpp, src/bc4.hpp, src/bc6h.hpp; this file alone has src/ on its
+// include path), and its block reader for BC6H's halves.
 #include "bc1.hpp"
 #include "bc4.hpp"
+#include "bc6h.hpp"
+#include "block_io.hpp"
 
 namespace slopbench {
     namespace {
         namespace bc1 = slop::detail::bc1;
         namespace bc4 = slop::detail::bc4;
+        namespace bc6h = slop::detail::bc6h;
 
         using slop::detail::all_isas;
         using slop::detail::Isa;
@@ -21,20 +25,30 @@ namespace slopbench {
             std::vector<u32> pixels;  // 16 per block, R in the low byte
             u32 images = 0;
             std::vector<u32> channels;  // the channels the channel kernel encodes (bc4, bc5, bc3a); empty: the colour kernel
+            // BC6H (bc6h, bc6hs): 48 halves per block instead of the pixels, made representable as the library does.
+            bool hdr = false;
+            bool is_signed = false;
+            std::vector<u16> halves;
+            [[nodiscard]] auto blocks() const -> usize { return hdr ? halves.size() / 48 : pixels.size() / 16; }
+            [[nodiscard]] auto block_bytes() const -> usize { return hdr ? 16 : 8 * std::max<usize>(1, channels.size()); }
         };
 
         struct ModeInfo {
             std::string_view mode;
             std::vector<BcFormat> formats;  // the images of categories with one of these
             std::vector<u32> channels;
+            bool hdr = false;
+            bool is_signed = false;
         };
-        const std::array<ModeInfo, 6> modes = {{
+        const std::array<ModeInfo, 8> modes = {{
             {.mode = "bc1", .formats = {BcFormat::BC1}, .channels = {}},
             {.mode = "bc3", .formats = {BcFormat::BC2, BcFormat::BC3}, .channels = {}},
             {.mode = "bc1a", .formats = {BcFormat::BC2, BcFormat::BC3}, .channels = {}},
             {.mode = "bc4", .formats = {BcFormat::BC4}, .channels = {0}},
             {.mode = "bc5", .formats = {BcFormat::BC5}, .channels = {0, 1}},
             {.mode = "bc3a", .formats = {BcFormat::BC2, BcFormat::BC3}, .channels = {3}},
+            {.mode = "bc6h", .formats = {BcFormat::BC6H}, .channels = {}, .hdr = true, .is_signed = false},
+            {.mode = "bc6hs", .formats = {BcFormat::BC6H}, .channels = {}, .hdr = true, .is_signed = true},
         }};
 
         auto find_mode(std::string_view mode) -> const ModeInfo* {
@@ -71,6 +85,18 @@ namespace slopbench {
             }
         }
 
+        // The blocks of one HDR image as BC6H's halves, row by row, after padding to whole blocks.
+        void append_blocks(const ImageRgbaF32& image, bool is_signed, std::vector<u16>& out) {
+            const slop::Surface surface{.pixels = image.data.data(), .width = image.width, .height = image.height, .row_pitch = 0, .type = slop::PixelType::RGBA32_FLOAT};
+            for(u32 by = 0; by < image.height / 4; ++by) {
+                for(u32 bx = 0; bx < image.width / 4; ++bx) {
+                    slop::detail::BlockHalf block{};
+                    slop::detail::load_block_half(surface, image.row_pitch_bytes(), bx, by, is_signed, block);
+                    out.insert(out.end(), block.begin(), block.end());
+                }
+            }
+        }
+
         // FNV-1a, 64 bits.
         auto hash_of(std::span<const u8> bytes) -> u64 {
             u64 h = 0xcbf29ce484222325ull;
@@ -88,16 +114,33 @@ namespace slopbench {
         };
 
         // What one run encodes: the colour kernel, or the channel kernel on each of the set's channels (BC5: both
-        // halves of each 16-byte block).
+        // halves of each 16-byte block), or BC6H.
         struct Job {
             const BlockSet* set = nullptr;
             bc1::KernelParams color;
             slop::detail::ChannelParams channel;
+            slop::detail::Bc6hParams hdr;
         };
 
-        void run_job(Isa isa, const Job& job, std::vector<u8>& out) {
+        // The encoders measured: a kernel, or (BC6H only) the scalar encoder.
+        struct Column {
+            std::string name;
+            Isa isa = Isa::Default;
+            bool scalar = false;
+        };
+
+        void run_job(const Column& column, const Job& job, std::vector<u8>& out) {
             const BlockSet& set = *job.set;
-            const auto count = s_cast<u32>(set.pixels.size() / 16);
+            const Isa isa = column.isa;
+            const auto count = s_cast<u32>(set.blocks());
+            if(set.hdr) {
+                if(column.scalar) {
+                    bc6h::encode_blocks_scalar(set.halves.data(), count, job.hdr, out.data());
+                } else {
+                    bc6h::encode_blocks_with(isa, set.halves.data(), count, job.hdr, out.data());
+                }
+                return;
+            }
             if(set.channels.empty()) {
                 bc1::encode_color_blocks_with(isa, set.pixels.data(), count, job.color, out.data(), 8);
                 return;
@@ -110,19 +153,22 @@ namespace slopbench {
 
 #if defined(SLOP_KERNEL_PROFILE)
         auto profile_counters(const BlockSet& set) -> std::span<u64> {
+            if(set.hdr) { return bc6h::profile_cycles; }
             if(set.channels.empty()) { return bc1::profile_cycles; }
             return bc4::profile_cycles;
         }
 
-        auto profile_stage_name(const BlockSet& set, u32 stage) -> const char* { return set.channels.empty() ? bc1::stage_name(stage) : bc4::stage_name(stage); }
+        auto profile_stage_name(const BlockSet& set, u32 stage) -> const char* {
+            if(set.hdr) { return bc6h::stage_name(stage); }
+            return set.channels.empty() ? bc1::stage_name(stage) : bc4::stage_name(stage);
+        }
 #endif
 
-        auto measure(Isa isa, const Job& job, const KernelBenchOptions& options) -> Measurement {
+        auto measure(const Column& column, const Job& job, const KernelBenchOptions& options) -> Measurement {
             const BlockSet& set = *job.set;
-            const usize count = set.pixels.size() / 16;
-            std::vector<u8> out(count * 8 * std::max<usize>(1, set.channels.size()));
+            std::vector<u8> out(set.blocks() * set.block_bytes());
             Measurement m;
-            run_job(isa, job, out);  // warm-up, and the bytes
+            run_job(column, job, out);  // warm-up, and the bytes
             m.hash = hash_of(out);
 #if defined(SLOP_KERNEL_PROFILE)
             std::ranges::fill(profile_counters(set), u64{0});
@@ -131,7 +177,7 @@ namespace slopbench {
             f64 total = 0;
             while(times.size() < options.min_runs || total < options.min_time) {
                 const auto start = std::chrono::steady_clock::now();
-                run_job(isa, job, out);
+                run_job(column, job, out);
                 const f64 t = std::chrono::duration<f64>(std::chrono::steady_clock::now() - start).count();
                 times.push_back(t);
                 total += t;
@@ -151,11 +197,11 @@ namespace slopbench {
     auto command_kernels(const KernelBenchOptions& options) -> i32 {
         if(const std::string pinned = platform::pin_benchmark_thread(options.core); !pinned.empty()) { fmt::println("note: {}", pinned); }
 
-        std::vector<Isa> isas;
+        std::vector<Column> columns;
         for(const Isa isa : all_isas) {
-            if(isa_available(isa) && wants(options.isas, isa_name(isa))) { isas.push_back(isa); }
+            if(isa_available(isa) && wants(options.isas, isa_name(isa))) { columns.push_back({.name = isa_name(isa), .isa = isa, .scalar = false}); }
         }
-        if(isas.empty()) {
+        if(columns.empty()) {
             fmt::println(stderr, "no kernel of this build runs on this CPU (or none matches --isas)");
             return 1;
         }
@@ -169,19 +215,40 @@ namespace slopbench {
         for(const std::string& mode : options.modes) {
             const ModeInfo* info = find_mode(mode);
             if(info == nullptr) {
-                fmt::println(stderr, "unknown mode '{}' (bc1, bc3, bc1a, bc4, bc5, bc3a)", mode);
+                fmt::println(stderr, "unknown mode '{}' (bc1, bc3, bc1a, bc4, bc5, bc3a, bc6h, bc6hs)", mode);
                 return 1;
             }
-            sets.push_back({.mode = mode, .pixels = {}, .images = 0, .channels = info->channels});
+            sets.push_back({.mode = mode, .pixels = {}, .images = 0, .channels = info->channels, .hdr = info->hdr, .is_signed = info->is_signed, .halves = {}});
         }
-        // Whether a set takes an image: a category of its formats; a packed texture's channel only for BC4.
+        // BC6H also runs the scalar encoder (the fallback without SSE4.2), last.
+        if(std::ranges::any_of(sets, [](const BlockSet& set) { return set.hdr; }) && wants(options.isas, "scalar")) {
+            columns.push_back({.name = "scalar", .isa = Isa::Default, .scalar = true});
+        }
+        // Whether a set takes an image: a category of its formats (HDR images for BC6H); a packed texture's channel only
+        // for BC4.
         const auto takes = [](const BlockSet& set, const CorpusImage& image) {
-            return has_format(*image.category, find_mode(set.mode)->formats) && (image.source_channel == 0 || set.mode == "bc4");
+            return set.hdr == image.category->hdr && has_format(*image.category, find_mode(set.mode)->formats) && (image.source_channel == 0 || set.mode == "bc4");
         };
         for(const CorpusImage& image : *images) {
-            if(image.category->hdr || !wants(options.categories, image.category->id)) { continue; }
+            if(!wants(options.categories, image.category->id)) { continue; }
             if(options.filter && !std::regex_search(image.name, *options.filter)) { continue; }
             if(std::ranges::none_of(sets, [&](const BlockSet& set) { return takes(set, image); })) { continue; }
+            if(image.category->hdr) {
+                auto loaded = load_hdr(image.path);
+                if(!loaded) {
+                    fmt::println(stderr, "{}: {}", image.name, loaded.error());
+                    continue;
+                }
+                if(options.max_pixels != 0 && loaded->pixel_count() > options.max_pixels) { continue; }
+                const ImageRgbaF32 padded = pad_to_4(*loaded);
+                for(BlockSet& set : sets) {
+                    if(takes(set, image)) {
+                        append_blocks(padded, set.is_signed, set.halves);
+                        ++set.images;
+                    }
+                }
+                continue;
+            }
             auto loaded = load_ldr(image.path);
             if(!loaded) {
                 fmt::println(stderr, "{}: {}", image.name, loaded.error());
@@ -198,15 +265,15 @@ namespace slopbench {
         }
 
         std::string header = fmt::format("{:<5} {:<10} {:<10} {:>7} {:<16}", "set", "weighting", "tier", "Mpix", "hash");
-        for(const Isa isa : isas) { header += fmt::format(" {:>10}", isa_name(isa)); }
+        for(const Column& column : columns) { header += fmt::format(" {:>10}", column.name); }
         fmt::println("{}  (Mpix/s)", header);
         bool mismatch = false;
         for(const BlockSet& set : sets) {
-            if(set.pixels.empty()) {
+            if(set.blocks() == 0) {
                 fmt::println("{:<5} no images", set.mode);
                 continue;
             }
-            const f64 mpix = s_cast<f64>(set.pixels.size()) / 1e6;
+            const f64 mpix = s_cast<f64>(set.blocks() * 16) / 1e6;
             const bool channel = !set.channels.empty();  // no weighting: one row per tier
             for(const bool perceptual : {false, true}) {
                 if(channel ? perceptual : (perceptual ? !options.perceptual : !options.uniform)) { continue; }
@@ -219,12 +286,23 @@ namespace slopbench {
                         for(u32 c = 0; c < 3; ++c) { settings.weights.w[c] = w[c]; }
                     }
                     settings.bc1_alpha_threshold = set.mode == "bc1a" ? 128 : 0;
-                    const Job job{.set = &set, .color = bc1::make_params(settings, set.mode == "bc3"), .channel = slop::detail::make_channel_params(tier, false)};
+                    const slop::detail::Bc6hParams hdr{.is_signed = set.is_signed, .tier = tier, .weights = {settings.weights.w[0], settings.weights.w[1], settings.weights.w[2]}};
+                    const Job job{.set = &set, .color = bc1::make_params(settings, set.mode == "bc3"), .channel = slop::detail::make_channel_params(tier, false), .hdr = hdr};
                     std::vector<Measurement> results;
-                    for(const Isa isa : isas) { results.push_back(measure(isa, job, options)); }
+                    for(const Column& column : columns) {
+                        if(column.scalar && !set.hdr) {
+                            results.push_back({});
+                            continue;
+                        }
+                        results.push_back(measure(column, job, options));
+                    }
                     const std::string_view weighting = channel ? "-" : (perceptual ? "perceptual" : "uniform");
                     std::string line = fmt::format("{:<5} {:<10} {:<10} {:>7.2f} {:016x}", set.mode, weighting, slop::tier_name(tier), mpix, results.front().hash);
                     for(const Measurement& m : results) {
+                        if(m.seconds == 0) {
+                            line += fmt::format(" {:>10}", "-");
+                            continue;
+                        }
                         line += fmt::format(" {:>10.2f}", mpix / m.seconds);
                         if(m.hash != results.front().hash) {
                             line += "!";
@@ -234,11 +312,15 @@ namespace slopbench {
                     fmt::println("{}", line);
 #if defined(SLOP_KERNEL_PROFILE)
                     // Cycles per block of each stage (nested work counts in its stage).
-                    const f64 blocks = s_cast<f64>(set.pixels.size() / 16);
+                    const f64 blocks = s_cast<f64>(set.blocks());
                     for(u32 stage = 0; stage < s_cast<u32>(results.front().cycles.size()); ++stage) {
                         bool any = false;
                         std::string row = fmt::format("      {:<34}", profile_stage_name(set, stage));
                         for(const Measurement& m : results) {
+                            if(m.runs == 0 || m.cycles.size() <= stage) {
+                                row += fmt::format(" {:>10}", "-");
+                                continue;
+                            }
                             const f64 per_block = s_cast<f64>(m.cycles[stage]) / (blocks * m.runs);
                             any = any || per_block > 0;
                             row += fmt::format(" {:>10.1f}", per_block);

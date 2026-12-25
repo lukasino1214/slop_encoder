@@ -3,7 +3,7 @@
 // slop_coder: BCn (BC1-BC7) texture encoder.
 //
 // The whole public interface is this header. It needs C++20 and nothing else. Every function is noexcept, runs on
-// the calling thread only (the library never starts threads), allocates nothing (an encode uses up to about 80 KB of
+// the calling thread only (the library never starts threads), allocates nothing (an encode uses up to about 125 KB of
 // stack), and gives the same bytes for the same input, options and build. To use several threads, split a surface
 // into bands of block rows with encode_rows().
 

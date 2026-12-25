@@ -1,7 +1,9 @@
 #include "bc6h.hpp"
 #include "bc6h_tables.hpp"
+#include "bc6h_tuning.hpp"
 
-// The BC6H encoder (see bc6h.hpp for the tiers).
+// The BC6H encoder (see bc6h.hpp for the tiers): the scalar encoder, a block at a time, and the dispatch to the SIMD
+// kernels (src/bc6h_kernel.hpp), which give the same bytes.
 //
 // A candidate is a mode, a shape (two-region modes) and the endpoint fields at the mode's precision, absolute (the
 // writer turns them into deltas in the transformed modes). evaluate() is the single judge: it builds the palette of each
@@ -27,46 +29,8 @@ namespace slop::detail {
         using bc6h::Mode;
         using bc6h::modes;
 
-        // ---- Tuning ------------------------------------------------------------------------------------------------
-        // SLOP_BC6H_TUNABLE lets a tuning harness that compiles this file turn these into variables.
-#ifndef SLOP_BC6H_TUNABLE
-    #define SLOP_BC6H_TUNABLE constexpr
-#endif
-
-        // Two-region modes run only when the best one-region error is above the gate, per value (48 per block), in
-        // squared half-float steps: below it the coarser two-region endpoints and 3-bit indices cannot win.
-        SLOP_BC6H_TUNABLE f32 fast_gate = 4.0f;
-        SLOP_BC6H_TUNABLE f32 balanced_gate = 1.0f;
-        // Fast: the best ranked shapes tried, each in the most precise mode that reaches its ends; least-squares passes
-        // on the best shape.
-        SLOP_BC6H_TUNABLE u32 fast_shapes = 1;
-        SLOP_BC6H_TUNABLE u32 fast_passes = 1;
-        // Balanced: likewise; the tweaks (bit t: tweak t, see widened()) of one region, and of the best shapes by error;
-        // least squares on the best shapes.
-        SLOP_BC6H_TUNABLE u32 balanced_shapes = 4;
-        SLOP_BC6H_TUNABLE u32 balanced_tweaks1 = 4;
-        SLOP_BC6H_TUNABLE u32 balanced_tweaks = 14;
-        SLOP_BC6H_TUNABLE u32 balanced_tweak_shapes = 1;
-        SLOP_BC6H_TUNABLE u32 balanced_refine = 1;
-        SLOP_BC6H_TUNABLE u32 balanced_passes = 2;
-        // High: least squares on the best shapes, then the hill climb on the best one-region candidate and the best
-        // shapes.
-        SLOP_BC6H_TUNABLE u32 high_refine = 1;
-        SLOP_BC6H_TUNABLE u32 high_passes = 2;
-        SLOP_BC6H_TUNABLE u32 high_climbs = 2;
-        SLOP_BC6H_TUNABLE u32 high_pairs = 1;
-        // Production: the best ranked shapes tried (the first ones in every mode, the others in the modes their ends
-        // allow), the tweaks of one region and of the best shapes, least squares, then the hill climb with paired moves.
-        SLOP_BC6H_TUNABLE u32 production_shapes = 12;
-        SLOP_BC6H_TUNABLE u32 production_full_shapes = 6;
-        SLOP_BC6H_TUNABLE u32 production_tweaks = 238;
-        SLOP_BC6H_TUNABLE u32 production_tweak_shapes = 3;
-        SLOP_BC6H_TUNABLE u32 production_refine = 4;
-        SLOP_BC6H_TUNABLE u32 production_passes = 2;
-        SLOP_BC6H_TUNABLE u32 production_climbs = 2;
-        // Least-squares passes on the best candidate of each tweak; the most sweeps of a hill climb.
-        SLOP_BC6H_TUNABLE u32 tweak_refine = 1;
-        SLOP_BC6H_TUNABLE u32 hill_climb_sweeps = 16;
+        // The tuning (shared with the kernels).
+        using namespace bc6h::tuning;
 
         constexpr f32 no_error = std::numeric_limits<f32>::infinity();
         constexpr i32 max_half = 0x7BFF;  // the largest finite half, as bits (and as a magnitude)
@@ -453,6 +417,43 @@ namespace slop::detail {
 
         // ---- Writer --------------------------------------------------------------------------------------------------
 
+        // Where each run of a mode's fields starts in the block (after the mode bits), and where the indices start: the
+        // bits of a block are fixed by its mode, so a field's bits go straight to their place.
+        struct Layout {
+            std::array<std::array<u8, 24>, bc6h::mode_count> run = {};
+            std::array<u8, bc6h::mode_count> indices = {};
+        };
+        constexpr Layout layout = [] {
+            Layout l;
+            for(u32 m = 0; m < bc6h::mode_count; ++m) {
+                u32 at = modes[m].code_bits;
+                for(u32 r = 0; r < modes[m].run_count; ++r) {
+                    l.run[m][r] = static_cast<u8>(at);
+                    at += modes[m].runs[r].count;
+                }
+                l.indices[m] = static_cast<u8>(at);
+            }
+            return l;
+        }();
+        // 65 header bits and 63 index bits for one region, 82 and 46 for two.
+        static_assert([] {
+            for(u32 m = 0; m < bc6h::mode_count; ++m) {
+                if(layout.indices[m] != (modes[m].regions == 1 ? 65 : 82)) { return false; }
+            }
+            return true;
+        }());
+
+        // The lowest `count` bits of v in reverse order.
+        [[nodiscard]] constexpr auto reverse_bits(u32 v, u32 count) -> u32 {
+            v = ((v >> 1) & 0x55555555u) | ((v & 0x55555555u) << 1);
+            v = ((v >> 2) & 0x33333333u) | ((v & 0x33333333u) << 2);
+            v = ((v >> 4) & 0x0F0F0F0Fu) | ((v & 0x0F0F0F0Fu) << 4);
+            v = ((v >> 8) & 0x00FF00FFu) | ((v & 0x00FF00FFu) << 8);
+            v = (v >> 16) | (v << 16);
+            return v >> (32 - count);
+        }
+        static_assert(reverse_bits(0b110100u, 6) == 0b001011u && reverse_bits(1u, 1) == 1u);
+
         void write(const Candidate& c, const std::array<u8, 16>& index, u8* out16) {
             const Mode& m = modes[c.mode];
             const auto mask = [](u32 bits) { return bits >= 32 ? ~0u : (1u << bits) - 1u; };
@@ -466,28 +467,34 @@ namespace slop::detail {
                 }
             }
             field[bc6h::field_d] = c.shape;
-            BitWriter128 bits;
-            bits.put(m.code, m.code_bits);
+            // The 128 bits as lo (0 .. 63) and hi (64 .. 127).
+            u64 lo = m.code;
+            u64 hi = 0;
             for(u32 r = 0; r < m.run_count; ++r) {
                 const bc6h::Run& run = m.runs[r];
-                const u32 f = field[run.field];
-                if(run.reversed) {
-                    // Highest bit first.
-                    u32 reversed = 0;
-                    for(u32 j = 0; j < run.count; ++j) { reversed |= ((f >> (run.lsb + j)) & 1u) << (run.count - 1 - j); }
-                    bits.put(reversed, run.count);
+                u32 v = (field[run.field] >> run.lsb) & mask(run.count);
+                if(run.reversed) { v = reverse_bits(v, run.count); }  // highest bit first
+                const u32 at = layout.run[c.mode][r];
+                if(at >= 64) {
+                    hi |= static_cast<u64>(v) << (at - 64);
                 } else {
-                    bits.put((f >> run.lsb) & mask(run.count), run.count);
+                    lo |= static_cast<u64>(v) << at;
+                    if(at + run.count > 64) { hi |= static_cast<u64>(v) >> (64 - at); }
                 }
             }
+            // The indices, after the header: an anchor's index has one bit fewer (its top bit is 0).
+            u64 bits = 0;
             if(m.regions == 1) {
-                bits.put(index[0], 3);
-                for(u32 i = 1; i < 16; ++i) { bits.put(index[i], 4); }
+                bits = index[0];
+                for(u32 i = 1; i < 16; ++i) { bits |= static_cast<u64>(index[i]) << ((4 * i) - 1); }
             } else {
                 const u32 anchor = bc6h::anchor2[c.shape];
-                for(u32 i = 0; i < 16; ++i) { bits.put(index[i], i == 0 || i == anchor ? 2 : 3); }
+                for(u32 i = 1; i < 16; ++i) { bits |= static_cast<u64>(index[i]) << ((3 * i) - 1 - (i > anchor ? 1 : 0)); }
+                bits |= index[0];
             }
-            bits.store(out16);
+            hi |= bits << (layout.indices[c.mode] - 64);
+            store_u64le(out16, lo, 8);
+            store_u64le(out16 + 8, hi, 8);
         }
 
         // ---- Fitting -------------------------------------------------------------------------------------------------
@@ -1246,10 +1253,87 @@ namespace slop::detail {
     }
 
     void encode_bc6h_blocks(const u16* halves, u32 count, const Bc6hParams& params, u8* out) {
-        for(u32 b = 0; b < count; ++b) { (void)encode_one(halves + (static_cast<std::size_t>(b) * 48), params, out + (static_cast<std::size_t>(b) * 16)); }
+        if(kernels_available()) {
+            bc6h::encode_blocks_with(best_isa(), halves, count, params, out);
+        } else {
+            bc6h::encode_blocks_scalar(halves, count, params, out);
+        }
     }
 
     namespace bc6h {
+#if defined(SLOP_KERNEL_PROFILE)
+        u64 profile_cycles[stage_count] = {};
+
+        auto stage_name(u32 stage) -> const char* {
+            constexpr const char* names[stage_count] = {"load", "realtime", "fast", "balanced", "high", "production", "hill climb", "store",
+                "(in) evaluate", "(in) rank shapes", "(in) lines", "(in) quantize"};
+            return stage < stage_count ? names[stage] : "";
+        }
+#endif
+
+        void encode_blocks_scalar(const u16* halves, u32 count, const Bc6hParams& params, u8* out) {
+            for(u32 b = 0; b < count; ++b) { (void)encode_one(halves + (static_cast<std::size_t>(b) * 48), params, out + (static_cast<std::size_t>(b) * 16)); }
+        }
+
+        auto kernel_params(const Bc6hParams& params) -> KernelParams {
+            KernelParams k;
+            k.is_signed = params.is_signed;
+            k.tier = params.tier;
+            k.weighted = params.weights[0] != 1.0f || params.weights[1] != 1.0f || params.weights[2] != 1.0f;
+            for(u32 c = 0; c < 3; ++c) {
+                k.w[c] = params.weights[c];
+                k.root_w[c] = std::sqrt(params.weights[c]);
+            }
+            return k;
+        }
+
+        void encode_blocks_with(Isa isa, const u16* halves, u32 count, const Bc6hParams& params, u8* out) {
+            // The kernels take some minimums in another order than this encoder, which gives the same bytes only while no
+            // error is NaN: the weights must be finite and not negative. api.cpp makes them so, but its Rec. 709 scaling
+            // can overflow a huge weight to infinity; such weights go to this encoder.
+            for(const f32 w : params.weights) {
+                if(!(w >= 0.0f && w <= std::numeric_limits<f32>::max())) {
+                    encode_blocks_scalar(halves, count, params, out);
+                    return;
+                }
+            }
+            const KernelParams k = kernel_params(params);
+            // A kernel keeps up to `chunk` blocks' state on the stack.
+            for(u32 base = 0; base < count; base += chunk) {
+                const u32 n = count - base < chunk ? count - base : chunk;
+                const u16* h = halves + (static_cast<std::size_t>(base) * 48);
+                u8* o = out + (static_cast<std::size_t>(base) * 16);
+#if SLOP_KERNEL_SSE42
+                if(isa == Isa::Sse42) { encode_bc6h_blocks_sse42(h, n, k, o); }
+#endif
+#if SLOP_KERNEL_AVX2
+                if(isa == Isa::Avx2) { encode_bc6h_blocks_avx2(h, n, k, o); }
+#endif
+#if SLOP_KERNEL_AVX512
+                if(isa == Isa::Avx512) { encode_bc6h_blocks_avx512(h, n, k, o); }
+#endif
+#if SLOP_KERNEL_AVX512VNNI
+                if(isa == Isa::Avx512Vnni) { encode_bc6h_blocks_avx512vnni(h, n, k, o); }
+#endif
+#if SLOP_KERNEL_DEFAULT
+                if(isa == Isa::Default) { encode_bc6h_blocks_default(h, n, k, o); }
+#endif
+                static_cast<void>(isa);
+                static_cast<void>(h);
+                static_cast<void>(o);
+            }
+        }
+
+        void write_raw(u32 mode, u32 shape, const i32 (&fields)[4][3], const u8 (&index)[16], u8* out16) {
+            Candidate c{.mode = static_cast<u8>(mode), .shape = static_cast<u8>(shape)};
+            std::array<u8, 16> idx{};
+            for(u32 e = 0; e < 4; ++e) {
+                for(u32 ch = 0; ch < 3; ++ch) { c.q[e][ch] = fields[e][ch]; }
+            }
+            for(u32 i = 0; i < 16; ++i) { idx[i] = index[i]; }
+            write(c, idx, out16);
+        }
+
         void write_block(u32 mode, u32 shape, const Fields& fields, const std::array<u8, 16>& index, u8* out16) {
             write(Candidate{.mode = static_cast<u8>(mode), .shape = static_cast<u8>(shape), .q = fields}, index, out16);
         }
