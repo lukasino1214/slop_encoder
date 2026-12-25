@@ -73,8 +73,9 @@ namespace slop {
     struct EncodeOptions {
         Tier tier = default_tier;                              // values past Production are read as Production
         ErrorMetric metric = ErrorMetric::Uniform;
-        // RGBA multipliers on the squared error (negative is read as 0). For a texture whose alpha is unused, alpha 0 lets
-        // BC7 spend its bits on colour alone (the alpha of opaque blocks may then decode to 254).
+        // RGBA multipliers on the squared error (negative, NaN and infinite are read as 0; BC7 reads those above 2^96 as
+        // 2^96). For a texture whose alpha is unused, alpha 0 lets BC7 spend its bits on colour alone (the alpha of opaque
+        // blocks may then decode to 254).
         std::array<float, 4> channel_weights = {1, 1, 1, 1};
 
         // BC1 only.
@@ -134,6 +135,6 @@ namespace slop {
     [[nodiscard]] auto encode_rows(Format format, const Surface& surface, std::uint32_t first_block_row, std::uint32_t block_row_count, std::span<std::uint8_t> out,
         const EncodeOptions& options = {}) noexcept -> Status;
 
-    // "0.6.0"
+    // "0.7.0"
     [[nodiscard]] auto version() noexcept -> const char*;
 }

@@ -1,5 +1,6 @@
 #include "bc7.hpp"
 #include "bc7_tables.hpp"
+#include "bc7_tuning.hpp"
 
 // The BC7 encoder (see bc7.hpp for the tiers).
 //
@@ -27,85 +28,7 @@ namespace slop::detail {
         using bc7::Mode;
         using bc7::modes;
         using bc7::PBits;
-
-        // ---- Tuning ------------------------------------------------------------------------------------------------
-        // SLOP_BC7_TUNABLE lets a tuning harness that compiles this file turn these into variables.
-#ifndef SLOP_BC7_TUNABLE
-    #define SLOP_BC7_TUNABLE constexpr
-#endif
-
-        // The error thresholds below are per pixel (the block's error over 16). Partitions are ranked by their
-        // estimates (estimate_partitions), each mode by its own index count.
-        //
-        // Realtime: mode 6; on opaque blocks modes 4 and 5 (try_rotations' set) and mode 1 on its best partition among
-        // the first realtime_rank, each when the error so far is above its gate; on blocks with alpha mode 5 and mode
-        // 7; least squares on the best.
-        SLOP_BC7_TUNABLE u32 realtime_passes = 1;        // least-squares passes on the best (opaque blocks)
-        SLOP_BC7_TUNABLE u32 realtime_alpha_passes = 1;  // so for blocks with alpha
-        SLOP_BC7_TUNABLE u32 realtime_rank = 16;         // partitions ranked for mode 1 (and mode 7)
-        SLOP_BC7_TUNABLE f32 realtime_gate1 = 6.0f;      // mode 1 only when the error so far is above this
-        SLOP_BC7_TUNABLE u32 realtime_45 = 6;            // try_rotations' set on opaque blocks
-        SLOP_BC7_TUNABLE f32 realtime_gate45 = 4.0f;     // only when the error so far is above this
-        SLOP_BC7_TUNABLE u32 realtime_order = 1;         // 1: modes 4 and 5 before mode 1
-        SLOP_BC7_TUNABLE u32 realtime_alpha7 = 1;        // mode 7 on blocks with alpha
-        SLOP_BC7_TUNABLE f32 realtime_gate7 = 16.0f;     // only when the error so far is above this
-        // Fast: skipped when the error so far is at most fast_gate. Opaque blocks: modes 1 and 3 on their best
-        // partitions among the first fast_rank2_parts, mode 0 on its best when the error is above fast_gate0, modes 4
-        // and 5; blocks with alpha: modes 6, 7 and 4. Least squares (with p-bit search) on the best modes at the end.
-        SLOP_BC7_TUNABLE f32 fast_gate = 1.0f;
-        SLOP_BC7_TUNABLE u32 fast_parts2 = 1;           // partitions fitted per two-subset mode
-        SLOP_BC7_TUNABLE u32 fast_parts3 = 1;           // so for mode 0
-        SLOP_BC7_TUNABLE u32 fast_passes = 1;           // least-squares passes
-        SLOP_BC7_TUNABLE u32 fast_search = 0;           // p-bit search in every fit
-        SLOP_BC7_TUNABLE u32 fast_rank2_parts = 32;     // partitions ranked for the two-subset modes
-        SLOP_BC7_TUNABLE f32 fast_gate0 = 24.0f;        // mode 0 only when the error so far is above this
-        SLOP_BC7_TUNABLE u32 fast_refine = 1;           // 0: least squares on every fit; n: on the n best modes at the end
-        SLOP_BC7_TUNABLE u32 fast_modes = 0x4B;         // bit m: mode m tried on opaque blocks (modes 0, 1, 3 and 6)
-        SLOP_BC7_TUNABLE u32 fast_45 = 1;               // try_rotations' set on opaque blocks
-        SLOP_BC7_TUNABLE u32 fast_refine_search = 1;    // p-bit search in those last least-squares passes
-        // Balanced: skipped when the error so far is at most balanced_gate. More partitions of modes 1 and 3 (mode 7
-        // and every rotation for blocks with alpha), mode 6 with p-bit search, least squares with p-bit search on the
-        // best `refine` modes, then the hill climb on the best `climbs`.
-        SLOP_BC7_TUNABLE f32 balanced_gate = 0.0f;
-        SLOP_BC7_TUNABLE u32 balanced_parts2 = 2;       // partitions fitted per two-subset mode
-        SLOP_BC7_TUNABLE u32 balanced_parts0 = 0;       // so for mode 0
-        SLOP_BC7_TUNABLE u32 balanced_parts_m2 = 0;     // so for mode 2
-        SLOP_BC7_TUNABLE u32 balanced_search = 0;       // p-bit search in every fit
-        SLOP_BC7_TUNABLE u32 balanced_refine = 2;       // 0: least squares on every fit; n: on the n best modes
-        SLOP_BC7_TUNABLE u32 balanced_passes = 2;
-        SLOP_BC7_TUNABLE u32 balanced_45 = 1;           // try_rotations' set on opaque blocks
-        SLOP_BC7_TUNABLE u32 balanced_climbs = 1;
-        SLOP_BC7_TUNABLE u32 balanced_pairs = 0;        // the climb's paired moves
-        SLOP_BC7_TUNABLE u32 balanced_rank_parts = 32;  // partitions ranked for the two-subset modes
-        SLOP_BC7_TUNABLE u32 balanced_search6 = 1;      // mode 6 refitted with p-bit search
-        SLOP_BC7_TUNABLE u32 balanced_refine_search = 1;
-        // High: more partitions of every partitioned mode, every rotation and index selection of modes 4 and 5, least
-        // squares with p-bit search on the best modes, then the hill climb on the best of different modes.
-        SLOP_BC7_TUNABLE u32 high_parts2 = 4;
-        SLOP_BC7_TUNABLE u32 high_parts0 = 1;
-        SLOP_BC7_TUNABLE u32 high_parts_m2 = 1;
-        SLOP_BC7_TUNABLE u32 high_search = 0;
-        SLOP_BC7_TUNABLE u32 high_refine = 2;
-        SLOP_BC7_TUNABLE u32 high_passes = 2;
-        SLOP_BC7_TUNABLE u32 high_climbs = 3;
-        // Production: still more partitions, with p-bit search; least squares on the best modes; the hill climb with
-        // paired moves.
-        SLOP_BC7_TUNABLE u32 production_parts2 = 8;
-        SLOP_BC7_TUNABLE u32 production_parts0 = 4;
-        SLOP_BC7_TUNABLE u32 production_parts_m2 = 4;
-        SLOP_BC7_TUNABLE u32 production_passes = 2;
-        SLOP_BC7_TUNABLE u32 production_search = 1;
-        SLOP_BC7_TUNABLE u32 production_refine = 4;
-        SLOP_BC7_TUNABLE u32 production_climbs = 4;
-        SLOP_BC7_TUNABLE u32 production_pairs = 1;
-        // The most sweeps of a hill climb.
-        SLOP_BC7_TUNABLE u32 hill_climb_sweeps = 16;
-        // Per stage: a partition is not fitted when its estimate is over this many times the best error so far (0:
-        // always fitted). The estimate leaves out the endpoints' precision, so it seldom exceeds the fit's error.
-        SLOP_BC7_TUNABLE f32 fast_skip = 1.0f;  // Realtime and Fast
-        SLOP_BC7_TUNABLE f32 balanced_skip = 1.5f;
-        SLOP_BC7_TUNABLE f32 high_skip = 1.5f;
-        SLOP_BC7_TUNABLE f32 production_skip = 1.5f;
+        using namespace bc7::tuning;
 
         constexpr f32 no_error = std::numeric_limits<f32>::infinity();
 
@@ -153,10 +76,10 @@ namespace slop::detail {
             Block b;
             b.mask = params.mode_mask == 0 ? 0xFFu : params.mode_mask;
             for(u32 c = 0; c < 4; ++c) {
-                b.w[c] = params.weights[c];
-                b.root_w[c] = std::sqrt(params.weights[c]);
-                b.weighted = b.weighted || params.weights[c] != 1.0f;
-                b.weighted_rgb = b.weighted_rgb || (c < 3 && params.weights[c] != 1.0f);
+                b.w[c] = bc7::usable_weight(params.weights[c]);
+                b.root_w[c] = std::sqrt(b.w[c]);
+                b.weighted = b.weighted || b.w[c] != 1.0f;
+                b.weighted_rgb = b.weighted_rgb || (c < 3 && b.w[c] != 1.0f);
                 for(u32 i = 0; i < 16; ++i) { b.x[c][i] = static_cast<f32>((px[i] >> (8 * c)) & 0xFFu); }
             }
             bool alpha_varies = false;
@@ -613,12 +536,6 @@ namespace slop::detail {
             std::array<f32, 4> b = {};
         };
         using Lines = std::array<Line, 3>;  // per subset
-
-        // A line in a cache, left uninitialised until it is written.
-        struct LineCache {
-            std::array<f32, 4> a;
-            std::array<f32, 4> b;
-        };
 
         // The principal axis of the pixels in `members` through their mean, over the channels in chmask (weighted by
         // the channel weights): its unit direction in weighted coordinates and each pixel's projection on it.
@@ -1305,16 +1222,11 @@ namespace slop::detail {
             // The partitions ranked by estimated error: two subsets with 3-bit indices (mode 1) and with 2-bit (modes 3
             // and 7); three subsets with 3-bit (mode 0, the first 16) and with 2-bit (mode 2).
             std::array<Ranking, 4> ranks;
-            f32 skip = 0.0f;  // the current stage's partition skip factor  // two subsets, by the scatter off the subsets' axes alone
+            f32 skip = 0.0f;  // the current stage's partition skip factor
             Estimates estimates2;
             Estimates estimates3;
             u32 estimated2 = 0;  // partitions estimated so far
             u32 estimated3 = 0;
-            // The principal lines of the partitions' subsets, as they are needed (left uninitialised until then).
-            u64 have2 = 0;
-            u64 have3 = 0;
-            std::array<std::array<LineCache, 2>, 64> lines2;
-            std::array<std::array<LineCache, 3>, 64> lines3;
             // Per mode, the partitions (or rotation * 2 + isel) fitted: with p-bit search, or with the nearest p-bits.
             std::array<u64, bc7::mode_count> tried = {};
             std::array<u64, bc7::mode_count> tried_nearest = {};
@@ -1386,40 +1298,17 @@ namespace slop::detail {
                 return rk;
             }
 
-            // The principal lines of a partition's subsets (over the block's channels), cached per partition.
-            [[nodiscard]] auto lines_of(u32 subsets, u32 partition) -> Lines {
+            // The principal lines of a partition's subsets (over the block's channels), from its estimate: every
+            // partition fitted comes from a ranking, so it has been estimated. A constant alpha stays as it is.
+            [[nodiscard]] auto lines_of(u32 subsets, u32 partition) const -> Lines {
                 Lines l{};
-                if(partition < (subsets == 2 ? estimated2 : estimated3)) {
-                    // From the estimates; a constant alpha stays as it is.
-                    const Estimates& e = subsets == 2 ? estimates2 : estimates3;
-                    for(u32 r = 0; r < subsets; ++r) {
-                        for(u32 c = 0; c < 4; ++c) {
-                            const bool fitted = ((b.channels >> c) & 1u) != 0;
-                            l[r].a[c] = fitted ? e.line[r][c][0][partition] : b.x[c][0];
-                            l[r].b[c] = fitted ? e.line[r][c][1][partition] : b.x[c][0];
-                        }
+                const Estimates& e = subsets == 2 ? estimates2 : estimates3;
+                for(u32 r = 0; r < subsets; ++r) {
+                    for(u32 c = 0; c < 4; ++c) {
+                        const bool fitted = ((b.channels >> c) & 1u) != 0;
+                        l[r].a[c] = fitted ? e.line[r][c][0][partition] : b.x[c][0];
+                        l[r].b[c] = fitted ? e.line[r][c][1][partition] : b.x[c][0];
                     }
-                    return l;
-                }
-                const std::array<u32, 3> members = members_of(subsets, partition);
-                if(subsets == 2) {
-                    if(((have2 >> partition) & 1u) == 0) {
-                        for(u32 r = 0; r < 2; ++r) {
-                            const Line line = line_of(b, principal_axis(b, members[r], b.channels));
-                            lines2[partition][r] = {.a = line.a, .b = line.b};
-                        }
-                        have2 |= u64{1} << partition;
-                    }
-                    for(u32 r = 0; r < 2; ++r) { l[r] = {.a = lines2[partition][r].a, .b = lines2[partition][r].b}; }
-                } else {
-                    if(((have3 >> partition) & 1u) == 0) {
-                        for(u32 r = 0; r < 3; ++r) {
-                            const Line line = line_of(b, principal_axis(b, members[r], b.channels));
-                            lines3[partition][r] = {.a = line.a, .b = line.b};
-                        }
-                        have3 |= u64{1} << partition;
-                    }
-                    for(u32 r = 0; r < 3; ++r) { l[r] = {.a = lines3[partition][r].a, .b = lines3[partition][r].b}; }
                 }
                 return l;
             }
@@ -1855,12 +1744,6 @@ namespace slop::detail {
                 return list;
             }
 
-            void refine_modes(u32 passes) {
-                for(u32 mode = 0; mode < bc7::mode_count; ++mode) {
-                    if(mode_best[mode].error < no_error) { refine(mode_best[mode], passes, true); }
-                }
-            }
-
             void climb_best(u32 count, bool pairs) {
                 const auto list = modes_by_error();
                 for(u32 r = 0; r < count && r < bc7::mode_count; ++r) {
@@ -2061,7 +1944,11 @@ namespace slop::detail {
     }
 
     void encode_bc7_blocks(const u32* pixels, u32 count, const Bc7Params& params, u8* out) {
-        for(u32 b = 0; b < count; ++b) { (void)encode_one(pixels + (static_cast<std::size_t>(b) * 16), params, out + (static_cast<std::size_t>(b) * 16)); }
+        if(kernels_available()) {
+            bc7::encode_blocks_with(best_isa(), pixels, count, params, out);
+        } else {
+            bc7::encode_blocks_scalar(pixels, count, params, out);
+        }
     }
 
     namespace bc7 {
@@ -2100,5 +1987,80 @@ namespace slop::detail {
         }
 
         auto encode_block(const u32* pixels16, const Bc7Params& params, u8* out16) -> f32 { return encode_one(pixels16, params, out16); }
+
+#if defined(SLOP_KERNEL_PROFILE)
+        u64 profile_cycles[stage_count] = {};
+
+        auto stage_name(u32 stage) -> const char* {
+            constexpr const char* names[stage_count] = {"load", "realtime", "fast", "balanced", "high", "production", "hill climb", "store",
+                "(in) evaluate", "(in) estimate partitions", "(in) lines", "(in) quantize"};
+            return stage < stage_count ? names[stage] : "";
+        }
+#endif
+
+        void encode_blocks_scalar(const u32* pixels, u32 count, const Bc7Params& params, u8* out) {
+            for(u32 b = 0; b < count; ++b) { (void)encode_one(pixels + (static_cast<std::size_t>(b) * 16), params, out + (static_cast<std::size_t>(b) * 16)); }
+        }
+
+        auto kernel_params(const Bc7Params& params) -> KernelParams {
+            KernelParams k;
+            k.tier = params.tier;
+            k.mask = params.mode_mask == 0 ? 0xFFu : params.mode_mask;
+            i32 sum = 0;
+            bool integer = true;
+            for(u32 c = 0; c < 4; ++c) {
+                const f32 w = usable_weight(params.weights[c]);
+                k.w[c] = w;
+                k.root_w[c] = std::sqrt(w);
+                k.weighted = k.weighted || w != 1.0f;
+                k.weighted_rgb = k.weighted_rgb || (c < 3 && w != 1.0f);
+                const bool small = w >= 0.0f && w <= 16.0f && w == std::floor(w);
+                integer = integer && small;
+                k.iw[c] = small ? static_cast<i32>(w) : 0;
+                sum += k.iw[c];
+            }
+            k.integer_weights = integer && sum <= 16;
+            if(!k.integer_weights) {
+                for(i32& w : k.iw) { w = 0; }
+            }
+            return k;
+        }
+
+        void encode_blocks_with(Isa isa, const u32* pixels, u32 count, const Bc7Params& params, u8* out) {
+            // The kernels keep the lowest kernel_ranks ranks of each ranking (bc7_kernel.hpp checks constant tuning).
+            const u32 most_parts[] = {fast_parts2, fast_parts3, balanced_parts2, balanced_parts0, balanced_parts_m2, high_parts2, high_parts0,
+                high_parts_m2, production_parts2, production_parts0, production_parts_m2};
+            bool fits = params.mode_mask == 0 || (params.mode_mask & 0xFFu) != 0;
+            for(const u32 parts : most_parts) { fits = fits && parts <= kernel_ranks; }
+            fits = fits && realtime_rank >= kernel_ranks && fast_rank2_parts >= kernel_ranks && balanced_rank_parts >= kernel_ranks;
+            if(!fits) {
+                encode_blocks_scalar(pixels, count, params, out);
+                return;
+            }
+            const KernelParams k = kernel_params(params);
+            for(u32 base = 0; base < count; base += chunk) {
+                const u32 n = count - base < chunk ? count - base : chunk;
+                const u32* px = pixels + (static_cast<std::size_t>(base) * 16);
+                u8* o = out + (static_cast<std::size_t>(base) * 16);
+#if SLOP_KERNEL_SSE42
+                if(isa == Isa::Sse42) { encode_bc7_blocks_sse42(px, n, k, o); }
+#endif
+#if SLOP_KERNEL_AVX2
+                if(isa == Isa::Avx2 || isa == Isa::AvxVnni) { encode_bc7_blocks_avx2(px, n, k, o); }  // (no kernel of its own)
+#endif
+#if SLOP_KERNEL_AVX512
+                if(isa == Isa::Avx512) { encode_bc7_blocks_avx512(px, n, k, o); }
+#endif
+#if SLOP_KERNEL_AVX512VNNI
+                if(isa == Isa::Avx512Vnni) { encode_bc7_blocks_avx512vnni(px, n, k, o); }
+#endif
+#if SLOP_KERNEL_DEFAULT
+                if(isa == Isa::Default) { encode_bc7_blocks_default(px, n, k, o); }
+#endif
+                static_cast<void>(isa);
+                static_cast<void>(px);
+                static_cast<void>(o);
+            }
+        }
     }
 }

@@ -251,5 +251,5 @@ namespace slop {
         return Status::Ok;
     }
 
-    auto version() noexcept -> const char* { return "0.6.0"; }
+    auto version() noexcept -> const char* { return "0.7.0"; }
 }

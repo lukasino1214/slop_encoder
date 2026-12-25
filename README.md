@@ -37,16 +37,17 @@ const slop::Status status = slop::encode(slop::Format::BC7, surface, out, {.tier
   - BC7: `bc7_mode_mask`.
 - Every function is `noexcept`. Errors come back as a `Status`, which `status_text()` turns into words.
 - On x86-64, BC1 to BC5 need a CPU with SSE4.2: Intel Core i or AMD Bulldozer and newer, and every x86-64 CPU made
-  since about 2013 (Windows 11 24H2 needs it too). On an older one they return `Status::UnsupportedCpu`; BC6H (on its
-  scalar encoder, with the same bytes) and BC7 still work.
+  since about 2013 (Windows 11 24H2 needs it too). On an older one they return `Status::UnsupportedCpu`; BC6H and BC7
+  still work, on their scalar encoders, with the same bytes.
 - The library never starts threads. For several threads, call `encode_rows()` on bands of block rows. Its output is
   byte-identical to the same part of `encode()`.
-- The library allocates nothing. An encode uses up to about 131 KB of stack: BC6H with the AVX-512 kernels (about
-  88 KB with AVX2) and BC7 Production, BC1–BC3 up to about 90 KB, the other formats less.
-- The same input, options and build always give the same bytes. BC1–BC6H also give the same bytes on every
-  instruction set the library picks at run time (see below), so their output does not depend on the CPU.
+- The library allocates nothing. An encode uses up to about 310 KB of stack: BC7 with the AVX-512 kernels (about
+  270 KB with AVX2), BC6H up to about 131 KB (about 88 KB with AVX2), BC1–BC3 up to about 90 KB, the other formats
+  less.
+- The same input, options and build always give the same bytes. Every format also gives the same bytes on every
+  instruction set the library picks at run time (see below), so the output does not depend on the CPU.
 
-## What the encoders do now (version 0.6.0)
+## What the encoders do now (version 0.7.0)
 
 Every format uses all five tiers (BC2's alpha is rounded to 4 bits at each). Each tier runs the stages of the one below
 it, then its own, and keeps a candidate only when it lowers the exact decoded error, so no block gets worse from one
@@ -139,20 +140,20 @@ for the encoders slopbench does not build. slop's speed before the kernels (0.5.
 - `channel_weights[3] = 0` is for textures whose alpha is unused: alpha leaves the error, so the alpha of opaque blocks
   may decode to 254 while the p-bits serve the colour. slopbench sets it for BC7 when a source has no alpha (its alpha
   is not measured then), as ispc_tc gets its opaque profile.
-- The code is scalar C++ that the compiler vectorises (16 pixels per vector), behind a batched entry point that a SIMD
-  kernel can take over. `slop_bc7_tests` checks the writer and the decoder model against bcdec in every mode, that the
-  error the encoder judged each block by is bcdec's, the single-colour tables, and the mode mask.
+- It runs on SIMD kernels, one block per lane, with the bytes of 0.6.0's scalar encoder (see "How BC7 runs" below).
+  `slop_bc7_tests` checks the writer and the decoder model against bcdec in every mode, that the error the encoder
+  judged each block by is bcdec's, the single-colour tables, the mode mask, and every kernel's bytes against 0.6.0's.
 
 On the 18 albedo images (`slopbench run -j 0`: one pinned thread per physical core, Ryzen 9 7950X), with texbench's
 results for the encoders slopbench does not build:
 
 | Encoder | Mpix/s | PSNR | block p1 | FLIP |
 |---|---|---|---|---|
-| slop Realtime | 32.9 | 48.93 | 41.61 | 0.0146 |
-| slop Fast | 12.0 | 49.48 | 42.23 | 0.0140 |
-| slop Balanced | 4.64 | 49.90 | 42.43 | 0.0128 |
-| slop High | 1.72 | 50.08 | 42.64 | 0.0126 |
-| slop Production | 0.82 | 50.15 | 42.70 | 0.0125 |
+| slop Realtime | 62.8 | 48.93 | 41.61 | 0.0146 |
+| slop Fast | 20.4 | 49.48 | 42.23 | 0.0140 |
+| slop Balanced | 8.11 | 49.90 | 42.43 | 0.0128 |
+| slop High | 2.70 | 50.08 | 42.64 | 0.0126 |
+| slop Production | 1.37 | 50.15 | 42.70 | 0.0125 |
 | bc7e ultrafast | 93.2 | 47.67 | 39.00 | 0.0161 |
 | basisu bc7f partial | 51.5 | 47.97 | 40.38 | 0.0164 |
 | bc7e veryfast | 11.3 | 49.38 | 42.03 | 0.0141 |
@@ -166,26 +167,30 @@ The other categories, PSNR (dB) at Mpix/s:
 
 | Encoder | photo | albedo_alpha | normal | orm |
 |---|---|---|---|---|
-| slop Realtime | 44.90 at 26.0 | 47.12 at 39.5 | 41.67 at 27.4 | 46.04 at 25.7 |
-| slop Fast | 45.53 at 9.39 | 47.99 at 14.6 | 42.46 at 11.1 | 46.64 at 11.6 |
-| slop Balanced | 45.75 at 4.08 | 48.42 at 4.72 | 42.85 at 4.77 | 47.19 at 4.82 |
-| slop High | 45.89 at 1.52 | 48.51 at 2.09 | 43.16 at 1.84 | 47.57 at 1.78 |
-| slop Production | 45.94 at 0.72 | 48.57 at 0.90 | 43.21 at 0.95 | 47.62 at 0.97 |
+| slop Realtime | 44.90 at 50.6 | 47.12 at 68.1 | 41.67 at 52.7 | 46.04 at 49.4 |
+| slop Fast | 45.53 at 15.8 | 47.99 at 21.4 | 42.46 at 18.3 | 46.64 at 18.9 |
+| slop Balanced | 45.75 at 6.94 | 48.42 at 6.95 | 42.85 at 8.16 | 47.19 at 7.98 |
+| slop High | 45.89 at 2.39 | 48.51 at 2.96 | 43.16 at 2.80 | 47.57 at 2.74 |
+| slop Production | 45.94 at 1.22 | 48.57 at 1.36 | 43.21 at 1.51 | 47.62 at 1.51 |
 | basisu bc7f partial | 44.19 at 37.1 | 46.29 at 70.0 | 41.35 at 30.7 | 45.53 at 28.1 |
 | bc7e veryfast | 45.35 at 10.9 | 47.55 at 7.70 | 40.68 at 11.1 | 44.89 at 11.3 |
 | bc7e basic | 45.63 at 2.86 | 48.01 at 2.79 | 42.46 at 2.91 | 47.17 at 2.98 |
 | cvtt best (texbench) | 46.04 at 0.04 | 48.51 at 0.06 | 43.02 at 0.04 | 47.52 at 0.04 |
 | nvtt3 production (texbench) | 45.95 | 48.41 | 43.33 | 47.75 |
 
-- Every slop tier is on the merged speed/PSNR front in all five categories. Fast scores above bc7e veryfast at the
-  same speed or faster (normal: 1.8 dB above at the same speed), except in photo, where bc7e veryfast is 16% faster
-  and 0.18 dB lower. Balanced is faster than bc7e slow and basic and scores above them everywhere. Production scores
-  above cvtt best everywhere but photo (0.10 dB below), at 15–24× its speed; nvtt3 production stays ahead on normal
-  and orm. The 0.5.0 encoder (mode 6 only) scored 46.33 dB at 8.2 Mpix/s on albedo.
+- Every slop tier is on the merged speed/PSNR front in all five categories. 0.7.0's kernels give 0.6.0's bytes, so
+  only the speeds changed: Realtime is 1.9× as fast, the other tiers 1.5–1.6× (medians over the images).
+- Realtime scores above basisu bc7f partial in all five categories, and runs faster in four; on albedo_alpha it is 3%
+  slower (0.83 dB above).
+- Fast scores above bc7e veryfast everywhere, at 1.4–2.8× its speed (normal: 1.8 dB above).
+- Balanced is faster than bc7e slow and basic and scores above them everywhere.
+- Production scores above cvtt best everywhere but photo (0.10 dB below), at 23–38× its speed; nvtt3 production
+  stays ahead on normal and orm.
+- The 0.5.0 encoder (mode 6 only) scored 46.33 dB at 8.2 Mpix/s on albedo.
 - Alpha of albedo_alpha: Fast 51.4 dB, Balanced 53.0 dB, against bc7e veryfast 48.9 dB and basic 49.4 dB.
-- Perceptual (Rec. 709 weights on RGB): on PSNR-Y, Realtime matches or beats bc7e veryfast's perceptual mode at 1.6×
-  its speed or more. bc7e slow's perceptual mode, which measures in YCbCr, stays 0.05 dB ahead of Balanced on albedo,
-  at 1.3× its speed.
+- Perceptual (Rec. 709 weights on RGB): on PSNR-Y, Realtime matches or beats bc7e veryfast's perceptual mode at 3×
+  its speed or more. bc7e slow's perceptual mode, which measures in YCbCr, stays 0.05 dB ahead of Balanced on albedo;
+  Balanced runs at 1.2× its speed.
 - `synthetic`: on the 11 images every encoder codes with a loss, Fast and up are ahead of bc7e at their speeds;
   Realtime trails bc7f partial there, almost all of it on `lines_1px` (35.5 against 43.7 dB). The category means are
   not comparable: `summarize.py` leaves lossless images out, and Balanced and up (and bc7e basic) code 7 of the 18
@@ -283,8 +288,8 @@ How BC6H runs:
   (src/bc6h.cpp) runs instead. Every kernel gives the scalar encoder's bytes, and the tests compare them block by
   block.
 - BC6H also has an AVX-VNNI kernel: AVX2 with the VEX `vpdpwssd` of Intel's cores from Alder Lake on, which lack
-  AVX-512. BC1–BC5 run their AVX2 kernel there. The Ryzen below has no AVX-VNNI, so that kernel is not measured. It
-  is tested there with `vpdpwssd` replaced by `vpmaddwd` and an add.
+  AVX-512. BC1–BC5 and BC7 run their AVX2 kernel there. The Ryzen below has no AVX-VNNI, so that kernel is not
+  measured. It is tested there with `vpdpwssd` replaced by `vpmaddwd` and an add.
 - One block per lane for the fitting, the quantization, the shape ranking and every candidate's error: 16 blocks per
   vector with AVX-512, 8 with AVX2, 4 with SSE4.2. Shapes are tried in the order of their ranks only, so a block's
   state per shape lives in 12 rank slots. The stages' gates, the modes tried and the ladders of modes that reach a
@@ -340,10 +345,66 @@ Speed of the BC6H kernels and of the scalar encoder, in Mpix/s (all give the sam
   block's 16 pixels, and the scalar encoder already had those in its vectors. They take about 70% of High's time with
   AVX-512.
 
+How BC7 runs:
+- A kernel for each instruction set, as for BC1–BC5 (SSE4.2, AVX2, AVX-512 and AVX-512 VNNI on x86-64, the
+  compiler's default elsewhere), picked at run time; with AVX-VNNI it runs the AVX2 kernel. On an x86-64 CPU without
+  SSE4.2, the scalar encoder (src/bc7.cpp) runs instead. Every kernel gives the bytes of 0.6.0's scalar encoder: the tests compare them with it block by block,
+  and with 0.6.0's output.
+- One block per lane for every stage, the hill climbs included: 16 blocks per vector with AVX-512, 8 with AVX2, 4 with
+  SSE4.2. The work comes in chunks of 128 blocks. Each step lists the blocks that take it, and runs them W at a time.
+  So the vectors stay full however the blocks branch: the stages' gates, opaque or with alpha, the partitions and
+  rotations already tried.
+- A step whose mode differs from block to block runs one list per mode, with that mode's constants compiled in. The
+  hill climbs sort a chunk's blocks into a queue per mode, and a lane whose climb ends takes the queue's next block.
+- With integer channel weights of at most 16 in all, the judge uses 16-bit integer multiply-adds (`pmaddwd`,
+  `vpdpwssd` with VNNI). That covers the uniform metric, also with alpha weight 0. Every value is an integer below
+  2^24, so the result equals the float error exactly. Other weights use the float path.
+- Weights above 2^96 are read as 2^96. With a weight above about 1e31, 0.6.0 could write uninitialised bytes.
+- [docs/bc7_simd.md](docs/bc7_simd.md) has the design, what came from the other kernels and what each idea was worth,
+  and what the port found in the scalar encoder.
+
+Speed of the BC7 kernels and of the scalar encoder, in Mpix/s (all give the same bytes):
+- Measured with `slopbench kernels --modes bc7,bc7a --weighting uniform,perceptual` on `assets_quick`: 15.2 Mpix of
+  BC7 blocks from the images without alpha (alpha weight 0) and 1.1 Mpix from those with alpha.
+- One thread pinned to a core of the same Ryzen 9 7950X, best of two passes.
+- The scalar column is the scalar encoder of the same build, which `-march=native` lets the compiler vectorise for
+  AVX-512. Built for baseline x86-64 (`SLOP_NATIVE=OFF`), as it runs on the CPUs it serves (those without SSE4.2), it
+  reaches 20.9, 5.80, 2.70, 0.90 and 0.47 Mpix/s without alpha, Realtime to Production, and that build's SSE4.2 kernel
+  39.9, 11.8, 4.99, 1.66 and 0.92.
+
+| Without alpha | scalar | SSE4.2 | AVX2 | AVX-512 | AVX-512 VNNI |
+|---|---|---|---|---|---|
+| Realtime | 42.1 | 48.6 | 76.2 | 77.5 | 77.2 |
+| Fast | 14.3 | 13.0 | 22.6 | 23.8 | 24.8 |
+| Balanced | 6.09 | 5.98 | 9.95 | 10.4 | 10.4 |
+| High | 2.25 | 1.83 | 3.13 | 3.40 | 3.44 |
+| Production | 1.05 | 1.00 | 1.70 | 1.78 | 1.78 |
+| Realtime, perceptual | 38.1 | 44.8 | 71.4 | 72.1 | 75.9 |
+| Production, perceptual | 1.07 | 0.94 | 1.58 | 1.58 | 1.57 |
+
+| With alpha | scalar | SSE4.2 | AVX2 | AVX-512 | AVX-512 VNNI |
+|---|---|---|---|---|---|
+| Realtime | 43.4 | 54.6 | 85.1 | 85.7 | 86.1 |
+| Fast | 20.6 | 19.9 | 32.6 | 35.1 | 35.0 |
+| Balanced | 5.01 | 4.24 | 7.05 | 7.64 | 7.56 |
+| High | 3.16 | 3.04 | 4.98 | 4.94 | 4.98 |
+| Production | 1.18 | 1.12 | 1.79 | 1.88 | 1.82 |
+| Realtime, perceptual | 42.6 | 47.4 | 75.3 | 79.8 | 79.9 |
+| Production, perceptual | 1.16 | 0.96 | 1.60 | 1.56 | 1.55 |
+
+- The AVX2 and AVX-512 kernels run 1.3–2× as fast as the native scalar encoder. In a baseline build, where 0.6.0 ran
+  the scalar encoder as SSE2 code on every CPU, they run 3–4× as fast as it.
+- `-march=native` lets every kernel of the native build use the CPU's whole instruction set: on this CPU its AVX2
+  kernel uses AVX-512's 32 registers and mask registers on 256-bit vectors. 512-bit vectors gain at most about 10%
+  over that (Zen 4 runs a 512-bit operation as two 256-bit halves). In the baseline build the AVX2 kernel uses AVX2
+  alone. There AVX-512 is 13–21% faster from Fast up: 20.4, 7.97, 2.83 and 1.50 Mpix/s without alpha against 23.4,
+  9.67, 3.33 and 1.70.
+- The perceptual metric keeps the float judge, so it gains less.
+
 The rules for every format:
 - Index selection always minimises the weighted error against the decoder's exact rounding (bcdec / D3D).
 - Opaque BC1 blocks never use index 3 (black), even where it would lower the error.
-- Not done yet: SIMD for BC7, RDO.
+- Not done yet: RDO.
 
 ## Building
 
@@ -360,12 +421,12 @@ Dependencies are fetched with CPM into `.cache/CPM` and pinned to tags or commit
 
 | Option | Default | Effect |
 |---|---|---|
-| `SLOP_NATIVE` | ON | `-march=native` for everything (ISPC: SSE4/AVX2/AVX-512 with runtime dispatch). OFF: baseline x86-64, and the BC1–BC6H kernels still use AVX2 / AVX-512 where the CPU has them (not with cl.exe) |
+| `SLOP_NATIVE` | ON | `-march=native` for everything (ISPC: SSE4/AVX2/AVX-512 with runtime dispatch). OFF: baseline x86-64, and the BC1–BC7 kernels still use AVX2 / AVX-512 where the CPU has them (not with cl.exe) |
 | `SLOP_BUILD_BENCH` | ON | build slopbench and the references |
 | `SLOP_BUILD_TESTS` | ON | build the unit tests |
 | `SLOP_WITH_<NAME>` | ON | build one reference: `ETCPAK`, `ISPC_TC`, `RGBCX`, `ZAP`, `BASISU_BC7F`, `BC7E` |
 | `SLOP_ISPC_TARGETS` | see deps.cmake | ISPC instruction sets |
-| `SLOP_KERNEL_PROFILE` | OFF | count time-stamp cycles per stage of the BC1–BC6H kernels, printed by `slopbench kernels` (slower) |
+| `SLOP_KERNEL_PROFILE` | OFF | count time-stamp cycles per stage of the BC1–BC7 kernels, printed by `slopbench kernels` (slower) |
 
 The library target is `slop_coder`, with the alias `slop::coder`.
 
@@ -405,6 +466,7 @@ python tools/summarize.py results/<run>.csv ../benchmark_texture/result.csv   # 
 & $sb kernels --assets assets_quick          # BC1-BC3 colour kernels: Mpix/s per instruction set and tier
 & $sb kernels --assets assets_quick --modes bc4,bc5,bc3a   # the BC4/BC5 channel kernels (and BC3's alpha)
 & $sb kernels --assets assets_quick --modes bc6h,bc6hs     # the BC6H kernels (UF16, SF16) and the scalar encoder
+& $sb kernels --assets assets_quick --modes bc7,bc7a       # the BC7 kernels (sources without alpha, with alpha) and the scalar encoder
 ```
 
 - Every encode runs on one pinned thread and is timed for at least 1 s and 5 runs. The median is reported.
@@ -420,8 +482,9 @@ python tools/summarize.py results/<run>.csv ../benchmark_texture/result.csv   # 
 - `kernels` times only the kernels, for every instruction set the CPU has: the BC1–BC3 colour kernels on the blocks of
   the corpus's LDR images, or with `--modes bc4,bc5,bc3a` the channel kernels on the images of the BC4 categories (R),
   the BC5 ones (R and G) and the BC2/BC3 ones (A), or with `--modes bc6h,bc6hs` the BC6H kernels and the scalar BC6H
-  encoder on the HDR images. It prints a hash of each output and fails if two instruction sets (or the scalar encoder)
-  give different bytes.
+  encoder on the HDR images, or with `--modes bc7,bc7a` the BC7 kernels and the scalar BC7 encoder on the BC7 images
+  without alpha (alpha weight 0, as `run` gives them) and with alpha. It prints a hash of each output and fails if two
+  instruction sets (or the scalar encoder) give different bytes.
 
 Metrics, per result, in `results/<timestamp>.csv`:
 - **Speed**:

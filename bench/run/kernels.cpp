@@ -2,11 +2,12 @@
 #include <image/image.hpp>
 #include <platform/platform.hpp>
 
-// The library's internal kernel entry points (src/bc1.hpp, src/bc4.hpp, src/bc6h.hpp; this file alone has src/ on its
-// include path), and its block reader for BC6H's halves.
+// The library's internal kernel entry points (src/bc1.hpp, src/bc4.hpp, src/bc6h.hpp, src/bc7.hpp; this file alone has
+// src/ on its include path), and its block reader for BC6H's halves.
 #include "bc1.hpp"
 #include "bc4.hpp"
 #include "bc6h.hpp"
+#include "bc7.hpp"
 #include "block_io.hpp"
 
 namespace slopbench {
@@ -14,6 +15,7 @@ namespace slopbench {
         namespace bc1 = slop::detail::bc1;
         namespace bc4 = slop::detail::bc4;
         namespace bc6h = slop::detail::bc6h;
+        namespace bc7 = slop::detail::bc7;
 
         using slop::detail::all_isas;
         using slop::detail::Isa;
@@ -29,8 +31,13 @@ namespace slopbench {
             bool hdr = false;
             bool is_signed = false;
             std::vector<u16> halves;
+            // BC7 (bc7, bc7a): the images without alpha (encoded with alpha weight 0, as a run does), or those with it.
+            bool bc7 = false;
+            bool alpha = false;
             [[nodiscard]] auto blocks() const -> usize { return hdr ? halves.size() / 48 : pixels.size() / 16; }
-            [[nodiscard]] auto block_bytes() const -> usize { return hdr ? 16 : 8 * std::max<usize>(1, channels.size()); }
+            [[nodiscard]] auto block_bytes() const -> usize { return hdr || bc7 ? 16 : 8 * std::max<usize>(1, channels.size()); }
+            // Whether the set has a scalar encoder to compare (BC6H and BC7).
+            [[nodiscard]] auto has_scalar() const -> bool { return hdr || bc7; }
         };
 
         struct ModeInfo {
@@ -39,8 +46,10 @@ namespace slopbench {
             std::vector<u32> channels;
             bool hdr = false;
             bool is_signed = false;
+            bool bc7 = false;
+            bool alpha = false;
         };
-        const std::array<ModeInfo, 8> modes = {{
+        const std::array<ModeInfo, 10> modes = {{
             {.mode = "bc1", .formats = {BcFormat::BC1}, .channels = {}},
             {.mode = "bc3", .formats = {BcFormat::BC2, BcFormat::BC3}, .channels = {}},
             {.mode = "bc1a", .formats = {BcFormat::BC2, BcFormat::BC3}, .channels = {}},
@@ -49,6 +58,8 @@ namespace slopbench {
             {.mode = "bc3a", .formats = {BcFormat::BC2, BcFormat::BC3}, .channels = {3}},
             {.mode = "bc6h", .formats = {BcFormat::BC6H}, .channels = {}, .hdr = true, .is_signed = false},
             {.mode = "bc6hs", .formats = {BcFormat::BC6H}, .channels = {}, .hdr = true, .is_signed = true},
+            {.mode = "bc7", .formats = {BcFormat::BC7}, .channels = {}, .bc7 = true, .alpha = false},
+            {.mode = "bc7a", .formats = {BcFormat::BC7}, .channels = {}, .bc7 = true, .alpha = true},
         }};
 
         auto find_mode(std::string_view mode) -> const ModeInfo* {
@@ -120,9 +131,10 @@ namespace slopbench {
             bc1::KernelParams color;
             slop::detail::ChannelParams channel;
             slop::detail::Bc6hParams hdr;
+            slop::detail::Bc7Params bc7;
         };
 
-        // The encoders measured: a kernel, or (BC6H only) the scalar encoder.
+        // The encoders measured: a kernel, or (BC6H and BC7 only) the scalar encoder.
         struct Column {
             std::string name;
             Isa isa = Isa::Default;
@@ -141,6 +153,14 @@ namespace slopbench {
                 }
                 return;
             }
+            if(set.bc7) {
+                if(column.scalar) {
+                    bc7::encode_blocks_scalar(set.pixels.data(), count, job.bc7, out.data());
+                } else {
+                    bc7::encode_blocks_with(isa, set.pixels.data(), count, job.bc7, out.data());
+                }
+                return;
+            }
             if(set.channels.empty()) {
                 bc1::encode_color_blocks_with(isa, set.pixels.data(), count, job.color, out.data(), 8);
                 return;
@@ -154,12 +174,14 @@ namespace slopbench {
 #if defined(SLOP_KERNEL_PROFILE)
         auto profile_counters(const BlockSet& set) -> std::span<u64> {
             if(set.hdr) { return bc6h::profile_cycles; }
+            if(set.bc7) { return bc7::profile_cycles; }
             if(set.channels.empty()) { return bc1::profile_cycles; }
             return bc4::profile_cycles;
         }
 
         auto profile_stage_name(const BlockSet& set, u32 stage) -> const char* {
             if(set.hdr) { return bc6h::stage_name(stage); }
+            if(set.bc7) { return bc7::stage_name(stage); }
             return set.channels.empty() ? bc1::stage_name(stage) : bc4::stage_name(stage);
         }
 #endif
@@ -201,11 +223,6 @@ namespace slopbench {
         for(const Isa isa : all_isas) {
             if(isa_available(isa) && wants(options.isas, isa_name(isa))) { columns.push_back({.name = isa_name(isa), .isa = isa, .scalar = false}); }
         }
-        if(columns.empty()) {
-            fmt::println(stderr, "no kernel of this build runs on this CPU (or none matches --isas)");
-            return 1;
-        }
-
         auto images = scan_corpus(options.assets);
         if(!images) {
             fmt::println(stderr, "{}", images.error());
@@ -215,14 +232,19 @@ namespace slopbench {
         for(const std::string& mode : options.modes) {
             const ModeInfo* info = find_mode(mode);
             if(info == nullptr) {
-                fmt::println(stderr, "unknown mode '{}' (bc1, bc3, bc1a, bc4, bc5, bc3a, bc6h, bc6hs)", mode);
+                fmt::println(stderr, "unknown mode '{}' (bc1, bc3, bc1a, bc4, bc5, bc3a, bc6h, bc6hs, bc7, bc7a)", mode);
                 return 1;
             }
-            sets.push_back({.mode = mode, .pixels = {}, .images = 0, .channels = info->channels, .hdr = info->hdr, .is_signed = info->is_signed, .halves = {}});
+            sets.push_back({.mode = mode, .pixels = {}, .images = 0, .channels = info->channels, .hdr = info->hdr, .is_signed = info->is_signed, .halves = {},
+                .bc7 = info->bc7, .alpha = info->alpha});
         }
-        // BC6H also runs the scalar encoder (the fallback without SSE4.2), last.
-        if(std::ranges::any_of(sets, [](const BlockSet& set) { return set.hdr; }) && wants(options.isas, "scalar")) {
+        // BC6H and BC7 also run the scalar encoder (the fallback without SSE4.2), last.
+        if(std::ranges::any_of(sets, [](const BlockSet& set) { return set.has_scalar(); }) && wants(options.isas, "scalar")) {
             columns.push_back({.name = "scalar", .isa = Isa::Default, .scalar = true});
+        }
+        if(columns.empty()) {
+            fmt::println(stderr, "no kernel of this build runs on this CPU (or none matches --isas)");
+            return 1;
         }
         // Whether a set takes an image: a category of its formats (HDR images for BC6H); a packed texture's channel only
         // for BC4.
@@ -256,8 +278,9 @@ namespace slopbench {
             }
             if(options.max_pixels != 0 && loaded->pixel_count() > options.max_pixels) { continue; }
             const ImageRgba8 padded = pad_to_4(*loaded);
+            const bool alpha = has_alpha(*loaded);
             for(BlockSet& set : sets) {
-                if(takes(set, image)) {
+                if(takes(set, image) && (!set.bc7 || set.alpha == alpha)) {
                     append_blocks(padded, image.source_channel, set.pixels);
                     ++set.images;
                 }
@@ -287,10 +310,18 @@ namespace slopbench {
                     }
                     settings.bc1_alpha_threshold = set.mode == "bc1a" ? 128 : 0;
                     const slop::detail::Bc6hParams hdr{.is_signed = set.is_signed, .tier = tier, .weights = {settings.weights.w[0], settings.weights.w[1], settings.weights.w[2]}};
-                    const Job job{.set = &set, .color = bc1::make_params(settings, set.mode == "bc3"), .channel = slop::detail::make_channel_params(tier, false), .hdr = hdr};
+                    // BC7 without alpha: alpha weight 0, as a run gives it (bench/encoders/slop.cpp).
+                    const slop::detail::Bc7Params bc7_params{.tier = tier,
+                        .weights = {settings.weights.w[0], settings.weights.w[1], settings.weights.w[2], set.alpha ? 1.0f : 0.0f},
+                        .mode_mask = 0xFF};
+                    const Job job{.set = &set,
+                        .color = bc1::make_params(settings, set.mode == "bc3"),
+                        .channel = slop::detail::make_channel_params(tier, false),
+                        .hdr = hdr,
+                        .bc7 = bc7_params};
                     std::vector<Measurement> results;
                     for(const Column& column : columns) {
-                        if(column.scalar && !set.hdr) {
+                        if(column.scalar && !set.has_scalar()) {
                             results.push_back({});
                             continue;
                         }

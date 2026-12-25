@@ -545,7 +545,7 @@ namespace {
 }
 
 TEST_CASE("version and format table") {
-    CHECK(std::string{slop::version()} == "0.6.0");
+    CHECK(std::string{slop::version()} == "0.7.0");
     CHECK(SLOP_VERSION_MAJOR == 0);
     CHECK(SLOP_VERSION_MINOR == 6);
     CHECK(SLOP_VERSION_PATCH == 0);

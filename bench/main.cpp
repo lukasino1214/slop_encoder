@@ -467,7 +467,7 @@ auto main(int argc, char** argv) -> i32 {
         parser.positional_help("<run|list|corpus|selftest|kernels>");
         // clang-format off
         parser.add_options()
-            ("command", "run, list, corpus (decode and describe every image), selftest, or kernels (the BC1-BC3 colour, BC4/BC5 channel and BC6H kernels of every instruction set on the corpus blocks)", cxxopts::value<std::string>()->default_value("list"), "<command>")
+            ("command", "run, list, corpus (decode and describe every image), selftest, or kernels (the BC1-BC3 colour, BC4/BC5 channel, BC6H and BC7 kernels of every instruction set on the corpus blocks)", cxxopts::value<std::string>()->default_value("list"), "<command>")
             ("assets", "Corpus folder with one subfolder per category", cxxopts::value<std::string>(), "<folder>")
             ("encoders", "Comma-separated encoders (default: all)", cxxopts::value<std::string>(), "<list>")
             ("presets", "Comma-separated presets (default: every preset of each encoder)", cxxopts::value<std::string>(), "<list>")
@@ -488,9 +488,9 @@ auto main(int argc, char** argv) -> i32 {
             ("skip-metrics", "Comma-separated metrics not to compute, for quick runs: ssim,msssim,blocks,flip,deltae", cxxopts::value<std::string>(), "<list>")
             ("flip-ppd", "FLIP observer pixels per degree (0: FLIP's default, about 67)", cxxopts::value<f32>()->default_value("0"), "<ppd>")
             ("bad-block-db", "A 4x4 block below this PSNR counts toward bad_block_share", cxxopts::value<f64>()->default_value("30"), "<dB>")
-            ("isas", "kernels: comma-separated instruction sets, and scalar for BC6H's scalar encoder (default: every available one)", cxxopts::value<std::string>(), "<list>")
+            ("isas", "kernels: comma-separated instruction sets, and scalar for the BC6H and BC7 scalar encoders (default: every available one)", cxxopts::value<std::string>(), "<list>")
             ("tiers", "kernels: comma-separated tiers (default: all)", cxxopts::value<std::string>(), "<list>")
-            ("modes", "kernels: comma-separated block sets: bc1, bc3, bc1a (BC1 with alpha threshold 128 on the alpha images), bc4, bc5, bc3a (BC3's alpha), bc6h, bc6hs (BC6H UF16 / SF16 on the HDR images) (default: bc1,bc3)", cxxopts::value<std::string>(), "<list>")
+            ("modes", "kernels: comma-separated block sets: bc1, bc3, bc1a (BC1 with alpha threshold 128 on the alpha images), bc4, bc5, bc3a (BC3's alpha), bc6h, bc6hs (BC6H UF16 / SF16 on the HDR images), bc7, bc7a (BC7 on the images without / with alpha) (default: bc1,bc3)", cxxopts::value<std::string>(), "<list>")
             ("h,help", "Print usage");
         // clang-format on
         parser.parse_positional({"command"});

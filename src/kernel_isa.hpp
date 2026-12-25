@@ -8,7 +8,7 @@ namespace slop::detail {
     // one off x86-64: the compiler's own instruction set (NEON on arm64). SSE4.2 is the lowest on x86-64: SSE2 lacks the
     // 32-bit multiplies, blends, integer min/max and floor the kernels use everywhere, and emulates each with several
     // instructions. AvxVnni (AVX2 with the VEX-encoded VNNI of Intel's cores from Alder Lake on, without AVX-512) has a
-    // kernel of its own only for BC6H; BC1-BC5 run their AVX2 kernel there.
+    // kernel of its own only for BC6H; BC1-BC5 and BC7 run their AVX2 kernel there.
     enum class Isa : u8 { Sse42, Avx2, AvxVnni, Avx512, Avx512Vnni, Default };
 
     inline constexpr std::array<Isa, 6> all_isas = {Isa::Sse42, Isa::Avx2, Isa::AvxVnni, Isa::Avx512, Isa::Avx512Vnni, Isa::Default};

@@ -14,6 +14,8 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -157,6 +159,291 @@ namespace {
     const std::array<f32, 4> heavy_alpha = {0.5f, 1.0f, 0.25f, 3.0f};
 
     auto close(f64 predicted, f64 actual) -> bool { return std::abs(predicted - actual) <= (actual * 1e-5) + 1e-3; }
+
+    // FNV-1a, 64 bits.
+    auto fnv1a(const std::vector<u8>& bytes) -> u64 {
+        u64 h = 0xcbf29ce484222325ull;
+        for(const u8 b : bytes) { h = (h ^ b) * 0x100000001b3ull; }
+        return h;
+    }
+
+    auto flatten(const std::vector<Pixels>& blocks) -> std::vector<u32> {
+        std::vector<u32> pixels;
+        for(const auto& b : blocks) { pixels.insert(pixels.end(), b.begin(), b.end()); }
+        return pixels;
+    }
+
+    // The configurations of the golden hashes: every tier with each weighting, and a few mode masks.
+    struct Weighting {
+        const char* name;
+        std::array<f32, 4> w;
+    };
+    const std::array<Weighting, 5> golden_weightings = {{
+        {"uniform", uniform},
+        {"perceptual", perceptual},
+        {"no_alpha", no_alpha},
+        {"w1211", {1, 2, 1, 1}},
+        {"heavy_alpha", heavy_alpha},
+    }};
+
+    struct GoldenConfig {
+        Tier tier;
+        const Weighting* weighting;
+        u8 mask;
+        [[nodiscard]] auto name() const -> std::string {
+            char m[8];
+            std::snprintf(m, sizeof m, "%02x", static_cast<unsigned>(mask));
+            return std::string{slop::tier_name(tier)} + " " + weighting->name + " m" + m;
+        }
+        [[nodiscard]] auto params() const -> Bc7Params { return {.tier = tier, .weights = weighting->w, .mode_mask = mask}; }
+    };
+
+    auto golden_configs() -> std::vector<GoldenConfig> {
+        std::vector<GoldenConfig> configs;
+        for(const Tier tier : all_tiers) {
+            for(const Weighting& w : golden_weightings) { configs.push_back({tier, &w, 0xFF}); }
+        }
+        for(const u8 mask : {u8{0x40}, u8{0x0F}, u8{0xB0}}) {
+            for(const Tier tier : {Tier::Realtime, Tier::Balanced, Tier::Production}) {
+                for(const u32 w : {0u, 1u}) { configs.push_back({tier, &golden_weightings[w], mask}); }
+            }
+        }
+        return configs;
+    }
+
+    // The blocks of the golden hashes: 700 (five full chunks of the kernels and a partial one).
+    auto golden_pixels() -> std::vector<u32> { return flatten(make_blocks(0x60D7u, 700)); }
+
+    // The output of version 0.6.0 (the scalar encoder, before the SIMD kernels) on golden_pixels, per configuration.
+    // Every change to the BC7 encoder must keep these.
+    struct Golden {
+        const char* config;
+        u64 hash;
+    };
+    constexpr Golden golden[] = {
+        {"realtime uniform mff", 0xebb654ffce57affbull},
+        {"realtime perceptual mff", 0xa5cbde78a1ee1985ull},
+        {"realtime no_alpha mff", 0xfb0ac77e790314b1ull},
+        {"realtime w1211 mff", 0x3788c677aec6c1e7ull},
+        {"realtime heavy_alpha mff", 0x9a851a37fb016bf5ull},
+        {"fast uniform mff", 0x51749413e862f196ull},
+        {"fast perceptual mff", 0xb68a9f0da090892aull},
+        {"fast no_alpha mff", 0xd928b46e62a9b322ull},
+        {"fast w1211 mff", 0xb31c4caed188f121ull},
+        {"fast heavy_alpha mff", 0xfaee3eb6d6af29eaull},
+        {"balanced uniform mff", 0xcb96de014f27def0ull},
+        {"balanced perceptual mff", 0x14d8c1232fdaee92ull},
+        {"balanced no_alpha mff", 0x825fdb2a22357ce1ull},
+        {"balanced w1211 mff", 0x48fed609b9e646c6ull},
+        {"balanced heavy_alpha mff", 0x8c287241862b86e9ull},
+        {"high uniform mff", 0x347211a4f1ac5ee7ull},
+        {"high perceptual mff", 0x4cb0ebf83bf94e0bull},
+        {"high no_alpha mff", 0x730f79d84f2dfbbfull},
+        {"high w1211 mff", 0x94269e9147849543ull},
+        {"high heavy_alpha mff", 0x60660faea88b6c67ull},
+        {"production uniform mff", 0x03f56f47eb85adfcull},
+        {"production perceptual mff", 0x28d7e1f7ca2f61ceull},
+        {"production no_alpha mff", 0x28905b01c465943cull},
+        {"production w1211 mff", 0xd5f805e927b66578ull},
+        {"production heavy_alpha mff", 0xee2bddc994713d60ull},
+        {"realtime uniform m40", 0x66fbcad90fd96460ull},
+        {"realtime perceptual m40", 0xc1417da692c5f847ull},
+        {"balanced uniform m40", 0x60c0c82bbf0dafc0ull},
+        {"balanced perceptual m40", 0x4f872d55caa8b751ull},
+        {"production uniform m40", 0xc0fb275ed61f1a4eull},
+        {"production perceptual m40", 0x40eda9156b856b5full},
+        {"realtime uniform m0f", 0xe0066ae134dcf272ull},
+        {"realtime perceptual m0f", 0xb5f1e9526fd1beafull},
+        {"balanced uniform m0f", 0x22b522c77acc6d5cull},
+        {"balanced perceptual m0f", 0x241bf83a36bc9ed2ull},
+        {"production uniform m0f", 0x00951b2a73e3a95cull},
+        {"production perceptual m0f", 0xb5ba6a893fecf3a2ull},
+        {"realtime uniform mb0", 0x2c8808352fd5eb57ull},
+        {"realtime perceptual mb0", 0xcac4127d0fbe7653ull},
+        {"balanced uniform mb0", 0x2e1a14e2307fa1dcull},
+        {"balanced perceptual mb0", 0xe05765ab021386f7ull},
+        {"production uniform mb0", 0x72f1440fe7c17f01ull},
+        {"production perceptual mb0", 0x023d0bd438e4d01dull},
+    };
+
+    auto golden_hash(const std::string& name) -> const Golden* {
+        for(const Golden& g : golden) {
+            if(name == g.config) { return &g; }
+        }
+        return nullptr;
+    }
+}
+
+namespace {
+    // The encoders: the scalar one, the entry point (which picks the widest kernel), and every kernel this CPU runs.
+    struct Encoder {
+        std::string name;
+        Isa isa;
+        enum class Kind : u8 { Scalar, Entry, Kernel } kind;
+        void operator()(const u32* pixels, u32 count, const Bc7Params& params, u8* out) const {
+            switch(kind) {
+            case Kind::Scalar: bc7::encode_blocks_scalar(pixels, count, params, out); break;
+            case Kind::Entry: encode_bc7_blocks(pixels, count, params, out); break;
+            case Kind::Kernel: bc7::encode_blocks_with(isa, pixels, count, params, out); break;
+            }
+        }
+    };
+
+    auto encoders() -> std::vector<Encoder> {
+        std::vector<Encoder> list = {{"scalar", Isa::Default, Encoder::Kind::Scalar}, {"entry", Isa::Default, Encoder::Kind::Entry}};
+        for(const Isa isa : all_isas) {
+            // BC7 has no AVX-VNNI kernel of its own: AvxVnni runs the AVX2 kernel, so it is tested wherever AVX2 runs.
+            const bool runs = isa == Isa::AvxVnni ? isa_available(Isa::Avx2) : isa_available(isa);
+            if(runs) { list.push_back({isa_name(isa), isa, Encoder::Kind::Kernel}); }
+        }
+        return list;
+    }
+
+    auto kernels() -> std::vector<Encoder> {
+        std::vector<Encoder> list;
+        for(const Encoder& e : encoders()) {
+            if(e.kind == Encoder::Kind::Kernel) { list.push_back(e); }
+        }
+        return list;
+    }
+}
+
+TEST_CASE("BC7: the bytes are those of version 0.6.0") {
+    const std::vector<u32> pixels = golden_pixels();
+    const auto count = static_cast<u32>(pixels.size() / 16);
+    std::string missing;
+    for(const Encoder& encode : encoders()) {
+        for(const GoldenConfig& config : golden_configs()) {
+            std::vector<u8> out(static_cast<std::size_t>(count) * 16);
+            encode(pixels.data(), count, config.params(), out.data());
+            const u64 h = fnv1a(out);
+            const std::string name = config.name();
+            char line[96];
+            std::snprintf(line, sizeof line, "        {\"%s\", 0x%016llxull},\n", name.c_str(), static_cast<unsigned long long>(h));
+            const Golden* found = golden_hash(name);
+            if(found == nullptr) {
+                if(encode.kind == Encoder::Kind::Scalar) { missing += line; }
+                continue;
+            }
+            CAPTURE(encode.name);
+            CAPTURE(name);
+            CHECK(found->hash == h);
+        }
+    }
+    // A configuration without a golden hash: the lines to add (from the 0.6.0 encoder only).
+    INFO("missing golden hashes:\n" << missing);
+    CHECK(missing.empty());
+}
+
+TEST_CASE("BC7: every kernel writes the scalar encoder's bytes, block by block") {
+    const std::vector<Pixels> blocks = make_blocks(0x7C31u, 900);
+    const std::vector<u32> pixels = flatten(blocks);
+    const auto count = static_cast<u32>(blocks.size());
+    for(const GoldenConfig& config : golden_configs()) {
+        const Bc7Params params = config.params();
+        std::vector<u8> expected(static_cast<std::size_t>(count) * 16);
+        bc7::encode_blocks_scalar(pixels.data(), count, params, expected.data());
+        for(const Encoder& encode : kernels()) {
+            std::vector<u8> out(static_cast<std::size_t>(count) * 16);
+            encode(pixels.data(), count, params, out.data());
+            u32 differing = 0;
+            u32 first = count;
+            for(u32 b = 0; b < count; ++b) {
+                if(!std::equal(out.begin() + (b * 16), out.begin() + (b * 16) + 16, expected.begin() + (b * 16))) {
+                    first = differing == 0 ? b : first;
+                    ++differing;
+                }
+            }
+            if(differing != 0) {
+                // The first differing block: its kind (make_blocks' n % 9), modes and the errors of both as bcdec decodes them.
+                const u8* want = expected.data() + (first * 16);
+                const u8* got = out.data() + (first * 16);
+                const f64 want_error = error_of(blocks[first], bcdec_decode(want), params.weights);
+                const f64 got_error = error_of(blocks[first], bcdec_decode(got), params.weights);
+                char line[240];
+                std::snprintf(line, sizeof line, "%s, %s: %u blocks differ; first %u (kind %u): scalar mode %u error %.9g, kernel mode %u error %.9g",
+                    encode.name.c_str(), config.name().c_str(), differing, first, first % 9, mode_of(want), want_error, mode_of(got), got_error);
+                FAIL_CHECK(line);
+            }
+        }
+    }
+}
+
+TEST_CASE("BC7: a block's bytes do not depend on the other blocks of the call") {
+    const std::vector<Pixels> blocks = make_blocks(0x51E7u, 150);
+    const auto count = static_cast<u32>(blocks.size());
+    const std::vector<u32> pixels = flatten(blocks);
+    const std::vector<Pixels> reversed(blocks.rbegin(), blocks.rend());
+    const std::vector<u32> reversed_pixels = flatten(reversed);
+    for(const Tier tier : all_tiers) {
+        for(const auto& weights : {uniform, perceptual}) {
+            const Bc7Params params{.tier = tier, .weights = weights};
+            std::vector<u8> expected(static_cast<std::size_t>(count) * 16);
+            bc7::encode_blocks_scalar(pixels.data(), count, params, expected.data());
+            for(const Encoder& encode : kernels()) {
+                CAPTURE(encode.name);
+                const std::string tier_text{slop::tier_name(tier)};
+                CAPTURE(tier_text);
+                // Calls of 1 to 17 blocks.
+                std::vector<u8> out(static_cast<std::size_t>(count) * 16);
+                u32 calls = 0;
+                for(u32 b = 0; b < count;) {
+                    const u32 n = std::min(count - b, 1 + (calls++ % 17));
+                    encode(pixels.data() + (static_cast<std::size_t>(b) * 16), n, params, out.data() + (static_cast<std::size_t>(b) * 16));
+                    b += n;
+                }
+                CHECK(out == expected);
+                // The blocks in reverse order.
+                encode(reversed_pixels.data(), count, params, out.data());
+                bool same = true;
+                for(u32 b = 0; b < count; ++b) { same = same && std::equal(out.begin() + (b * 16), out.begin() + (b * 16) + 16, expected.begin() + ((count - 1 - b) * 16)); }
+                CHECK(same);
+            }
+        }
+    }
+}
+
+TEST_CASE("BC7: weights out of range are those of usable_weight, in every encoder") {
+    CHECK(bc7::usable_weight(0.5f) == 0.5f);
+    CHECK(bc7::usable_weight(bc7::max_weight) == bc7::max_weight);
+    CHECK(bc7::usable_weight(std::numeric_limits<f32>::max()) == bc7::max_weight);
+    CHECK(bc7::usable_weight(std::numeric_limits<f32>::infinity()) == bc7::max_weight);
+    CHECK(bc7::usable_weight(-1.0f) == 0.0f);
+    CHECK(bc7::usable_weight(std::numeric_limits<f32>::quiet_NaN()) == 0.0f);
+    const std::vector<Pixels> blocks = make_blocks(0x0BADu, 90);
+    const std::vector<u32> pixels = flatten(blocks);
+    const auto count = static_cast<u32>(blocks.size());
+    const f32 inf = std::numeric_limits<f32>::infinity();
+    const f32 nan = std::numeric_limits<f32>::quiet_NaN();
+    const f32 big = std::numeric_limits<f32>::max();
+    for(const auto& weights : {std::array<f32, 4>{inf, 1, 1, 1}, std::array<f32, 4>{1, 1, 1, inf}, std::array<f32, 4>{1, big, 1, 1}, std::array<f32, 4>{nan, 2, -1, 1},
+            std::array<f32, 4>{bc7::max_weight, 1, bc7::max_weight, bc7::max_weight}}) {
+        std::array<f32, 4> usable{};
+        for(u32 c = 0; c < 4; ++c) { usable[c] = bc7::usable_weight(weights[c]); }
+        for(const Tier tier : all_tiers) {
+            const std::string tier_text{slop::tier_name(tier)};
+            CAPTURE(tier_text);
+            CAPTURE(weights[0]);
+            CAPTURE(weights[1]);
+            CAPTURE(weights[3]);
+            const Bc7Params params{.tier = tier, .weights = weights};
+            std::vector<u8> expected(static_cast<std::size_t>(count) * 16);
+            bc7::encode_blocks_scalar(pixels.data(), count, {.tier = tier, .weights = usable}, expected.data());
+            for(const Encoder& encode : encoders()) {
+                CAPTURE(encode.name);
+                std::vector<u8> out(static_cast<std::size_t>(count) * 16);
+                encode(pixels.data(), count, params, out.data());
+                CHECK(out == expected);
+            }
+            // Every error is finite: each block's error is bcdec's.
+            for(u32 b = 0; b < count; ++b) {
+                std::array<u8, 16> one{};
+                const f32 e = bc7::encode_block(blocks[b].data(), params, one.data());
+                CHECK(e < inf);
+                CHECK(std::equal(one.begin(), one.end(), expected.begin() + (b * 16)));
+            }
+        }
+    }
 }
 
 TEST_CASE("BC7: the writer and the decoder model agree with bcdec in every mode") {
