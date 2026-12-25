@@ -6,7 +6,7 @@ library starts deliberately simple, and every later improvement is measured with
 
 ```
 include/slop/bc.hpp   the whole public interface (C++20, no dependencies)
-include/slop/bc1_cuda.hpp   the optional BC1 encoder for NVIDIA GPUs (target slop::cuda)
+include/slop/bc1_cuda.hpp, bc45_cuda.hpp   the optional BC1, BC4 and BC5 encoders for NVIDIA GPUs (target slop::cuda)
 src/                  the library (C++26 inside, no allocation, no threads; one private header-only dependency, xsimd)
 bench/                slopbench: corpus scanning, timing, metrics, reports, reference-encoder adapters
 tests/                library unit tests (doctest) and a C++20-only header check
@@ -356,6 +356,79 @@ Mpix/s with 0.7.0 in brackets. Every quality column is the same:
 BC2's and BC3's colour runs on the BC1 kernel, which is unchanged, so they gain only where their alpha took much of
 the time.
 
+BC4 and BC5 on NVIDIA GPUs (`slop::cuda`, like the BC1 encoder above):
+
+```cpp
+#include <slop/bc45_cuda.hpp>
+
+slop::gpu::Bc45Encoder encoder;
+encoder.encode(slop::Format::BC5_UNORM, surface, out, {.tier = slop::Tier::Fast});           // host to host
+encoder.encode_device(slop::Format::BC4_UNORM, gpu_surface, gpu_out, {.tier = slop::Tier::Fast}, stream);  // in GPU memory
+```
+
+- It gives the bytes of `slop::encode` for BC4 and BC5, UNORM and SNORM, at every tier, size and pitch. `Status`,
+  `last_error_text()` and `reserve()` are as for BC1. The working memory is at most 117 MB for BC5 and half of that for
+  BC4 (Production, from 16 Mpix on); Realtime and Fast need none.
+
+How it runs:
+- BC5 is two channels coded each by itself, so everything after loading the pixels works on channels of blocks.
+- Realtime and Fast are one kernel, one block per thread. A value's nearest palette entry comes from its position
+  between the endpoints, rounded, not from a comparison with all entries. It is float arithmetic on small integers:
+  exact, except for the reciprocal, whose error the rounding absorbs. The build checks that for every span.
+- For the slower tiers the first kernel stores the channels that have no error left and lists the others for the region
+  search. On the normal maps more than a third drop out there: values that span at most 7 are always exact.
+- The CPU's search reads each pair's error from a table. On the GPU it is faster to try few pairs and to compute their
+  errors directly. A region is cut into cells of 8×8 neighbouring pairs. A lower bound for the errors of a whole cell
+  costs as much as the error of one pair, and a cell whose bound is not below the best error so far is out. The others
+  are split into 4×4, 2×2 and then single pairs. Before that, the region loses the ends where the values outside alone
+  cost too much. The best pair stays the same, as a bound is never above the least error in its cell. (An exhaustive
+  check of every span, value and cell size, with the reciprocal off by up to two units in the last place, found no
+  exception.)
+- As for BC1, a warp takes 32 regions and its lanes share the cells of all of them, in a pool in shared memory.
+- High and Production skip the cells that the stage before has searched.
+- The 6-value mode's search depends on what the previous region found when 0 or max values matter. A warp then
+  searches one block at a time. That is rare: of the blocks with an error, 0.1% have such values on the normal maps and
+  0.3% on the masks.
+
+On the 20 normal maps (147 Mpix) for BC5 and the 13 masks (55 Mpix) for BC4, on a GeForce RTX 4080 SUPER, with
+texbench's results for the other encoders:
+
+| BC5 | GPU Mpix/s | host to host | PSNR | SSIM | angle error |
+|---|---|---|---|---|---|
+| slop_cuda Realtime | 134,504 | 3,507 | 46.14 | 0.9961 | 0.86° |
+| slop_cuda Fast | 99,345 | 3,526 | 46.85 | 0.9966 | 0.79° |
+| slop_cuda Balanced | 9,436 | 2,606 | 47.41 | 0.9970 | 0.74° |
+| slop_cuda High | 3,368 | 1,739 | 47.42 | 0.9970 | 0.74° |
+| slop_cuda Production | 1,907 | 1,231 | 47.43 | 0.9970 | 0.74° |
+| anbc r2 | 18,447 | 202 | 46.44 | 0.9962 | 0.82° |
+| anbc r8 | 17,009 | 201 | 46.48 | 0.9962 | 0.82° |
+| nvtt3 (one level) | 3,080 | 912 | 46.61 | 0.9964 | 0.81° |
+| cmp_ocl q0.1 | 187,820 (kernels only) | 997 | 45.59 | 0.9956 | 0.90° |
+| cmp_ocl q1.0 | 3,828 (kernels only) | 792 | 46.97 | 0.9966 | 0.78° |
+
+| BC4 | GPU Mpix/s | host to host | PSNR | SSIM |
+|---|---|---|---|---|
+| slop_cuda Realtime | 211,669 | 4,259 | 48.15 | 0.9973 |
+| slop_cuda Fast | 140,098 | 4,163 | 49.04 | 0.9977 |
+| slop_cuda Balanced | 14,321 | 3,300 | 49.82 | 0.9979 |
+| slop_cuda High | 5,724 | 2,442 | 49.84 | 0.9979 |
+| slop_cuda Production | 3,406 | 1,882 | 49.84 | 0.9979 |
+| nvtt3 (one level) | 2,996 | 836 | 48.83 | 0.9975 |
+| cmp_ocl q0.1 | 423,010 (kernels only) | 953 | 47.38 | 0.9969 |
+| cmp_ocl q1.0 | 7,998 (kernels only) | 849 | 48.57 | 0.9976 |
+
+- Every slop tier is on the speed/PSNR front, with cmp_ocl q0.1, which is faster than Realtime but 0.55 dB (BC5) and
+  0.77 dB (BC4) below it.
+- BC5 Fast is 5× as fast as ANBC and 32× as fast as NVTT, with 0.37 and 0.24 dB more; BC4 Fast is 47× as fast as NVTT,
+  with 0.21 dB more. BC5 Balanced has 0.44 dB more than cmp_ocl q1.0 at 2.5× its speed.
+- BC5 Realtime wins on speed only: it is 0.30 dB below ANBC r2 and 0.47 dB below NVTT.
+- High and Production gain 0.03 dB at most over Balanced here, at a third and a fifth of its speed or a little more.
+- The rivals' numbers are from texbench's runs of 24 and 25 December 2026 (ANBC), not the same session: the same GPU,
+  driver, images and timing method. ANBC's run was timed for 0.25 s per image instead of 1 s, and other programs kept
+  the GPU 19% busy at its start (11% at the start of this one), so its real speed may be somewhat higher.
+- As for BC1, cmp_ocl's GPU times are its kernels' own timestamps, and small images take longer per pixel: a 256×256
+  normal map runs at 5,958 Mpix/s at Realtime and 617 at Balanced.
+
 How BC6H runs:
 - A kernel for each instruction set, as for BC1–BC5 (SSE4.2, AVX2, AVX-512 and AVX-512 VNNI on x86-64, the
   compiler's default elsewhere), picked at run time. On an x86-64 CPU without SSE4.2, the scalar encoder
@@ -507,11 +580,11 @@ Dependencies are fetched with CPM into `.cache/CPM` and pinned to tags or commit
 | `SLOP_BUILD_TESTS` | ON | build the unit tests |
 | `SLOP_WITH_<NAME>` | ON | build one reference: `ETCPAK`, `ISPC_TC`, `RGBCX`, `ZAP`, `BASISU_BC7F`, `BC7E` |
 | `SLOP_ISPC_TARGETS` | see deps.cmake | ISPC instruction sets |
-| `SLOP_CUDA` | ON where nvcc works (OFF with the clang-cxx26 preset) | build the CUDA BC1 encoder (`slop_cuda`), its tests and `slopbench gpu`. Needs the CUDA toolkit; on Windows also Visual Studio, whose cl.exe nvcc uses for the host code |
+| `SLOP_CUDA` | ON where nvcc works (OFF with the clang-cxx26 preset) | build the CUDA BC1, BC4 and BC5 encoders (`slop_cuda`), their tests and `slopbench gpu`. Needs the CUDA toolkit; on Windows also Visual Studio, whose cl.exe nvcc uses for the host code |
 | `CMAKE_CUDA_ARCHITECTURES` | native | the GPUs to compile for: those in this machine. Name them for a binary that runs elsewhere, e.g. `75;80;86;89` |
 | `SLOP_KERNEL_PROFILE` | OFF | count time-stamp cycles per stage of the BC1–BC7 kernels, printed by `slopbench kernels` (slower) |
 
-The library target is `slop_coder`, with the alias `slop::coder`. The CUDA encoder is `slop_cuda`, alias `slop::cuda`;
+The library target is `slop_coder`, with the alias `slop::coder`. The CUDA encoders are `slop_cuda`, alias `slop::cuda`;
 it links `slop::coder`, which never needs CUDA itself. As a subproject, slop_coder builds it only with `SLOP_CUDA=ON`.
 
 ## Test images
@@ -551,7 +624,8 @@ python tools/summarize.py results/<run>.csv ../benchmark_texture/result.csv   # 
 & $sb kernels --assets assets_quick --modes bc4,bc5,bc3a   # the BC4/BC5 channel kernels (and BC3's alpha)
 & $sb kernels --assets assets_quick --modes bc6h,bc6hs     # the BC6H kernels (UF16, SF16) and the scalar encoder
 & $sb kernels --assets assets_quick --modes bc7,bc7a       # the BC7 kernels (sources without alpha, with alpha) and the scalar encoder
-& $sb gpu                                    # the CUDA BC1 encoder, into results/gpu-<timestamp>.csv
+& $sb gpu                                    # the CUDA encoders (BC1, BC4, BC5), into results/gpu-<timestamp>.csv
+& $sb gpu --formats bc5                      # one of them
 python tools/summarize.py results/gpu-<run>.csv ../benchmark_texture/results/gpu-<run>.csv   # with texbench's GPU results
 ```
 

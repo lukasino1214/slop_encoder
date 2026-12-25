@@ -466,10 +466,10 @@ namespace slopbench {
             usize psnr_y_count = 0;
             f64 mse_mpix = 0;
         };
-        std::map<std::pair<bool, usize>, Group> groups;  // weighting, then the order the presets ran in
+        std::map<std::tuple<u8, bool, usize>, Group> groups;  // format, weighting, then the order the presets ran in
         std::map<std::string, usize> order;
         for(const auto& r : results) {
-            Group& g = groups[{r.perceptual, order.try_emplace(r.preset, order.size()).first->second}];
+            Group& g = groups[{s_cast<u8>(r.format), r.perceptual, order.try_emplace(r.preset, order.size()).first->second}];
             const f64 mpix = s_cast<f64>(r.width) * r.height / 1e6;
             g.label = r.label();
             g.images += 1;
@@ -487,11 +487,11 @@ namespace slopbench {
                 g.psnr_y_count += 1;
             }
         }
-        std::string out = fmt::format("\n{:<26} {:>6} {:>12} {:>12} {:>12} {:>10} {:>12} {:>8}\n", "encoder:preset", "images", "GPU Mpix/s", "event Mpix/s", "wall Mpix/s", "PSNR mean",
-            "PSNR pooled", "PSNR-Y");
-        out += std::string(105, '-') + "\n";
+        std::string out = fmt::format("\n{:<6} {:<26} {:>6} {:>12} {:>12} {:>12} {:>10} {:>12} {:>8}\n", "format", "encoder:preset", "images", "GPU Mpix/s", "event Mpix/s", "wall Mpix/s",
+            "PSNR mean", "PSNR pooled", "PSNR-Y");
+        out += std::string(112, '-') + "\n";
         for(const auto& [key, g] : groups) {
-            out += fmt::format("{:<26} {:>6} {:>12.0f} {:>12.0f} {:>12.0f} {:>10} {:>12} {:>8}\n", g.label, g.images, g.mpix / g.gpu_seconds, g.mpix / g.event_seconds, g.mpix / g.wall_seconds,
+            out += fmt::format("{:<6} {:<26} {:>6} {:>12.0f} {:>12.0f} {:>12.0f} {:>10} {:>12} {:>8}\n", format_info(s_cast<BcFormat>(std::get<0>(key))).name, g.label, g.images, g.mpix / g.gpu_seconds, g.mpix / g.event_seconds, g.mpix / g.wall_seconds,
                 g.psnr_count > 0 ? number(g.psnr / s_cast<f64>(g.psnr_count), 3) : std::string{}, number(psnr_from_mse(g.mse_mpix / g.mpix), 3),
                 g.psnr_y_count > 0 ? number(g.psnr_y / s_cast<f64>(g.psnr_y_count), 3) : std::string{});
         }

@@ -40,65 +40,19 @@
 #include "kernel_prelude.hpp"
 
 #include "bc4.hpp"
+#include "bc4_tuning.hpp"
 
 namespace slop::detail::bc4 {
     namespace {
         // SLOP_PROFILE(stage): adds the cycles to the end of the enclosing scope to profile_cycles[stage] (bc4.hpp).
 #define SLOP_PROFILE(stage) SLOP_KERNEL_PROFILE_SCOPE(profile_cycles[stage])
 
-        // ---- Tuning ------------------------------------------------------------------------------------------------
-
-        // A search region around a range [l, h] of the block's values, as rows of spans d and base endpoints. In
-        // quarters of the palette step (the span / 7 in the 8-value mode, / 5 in the 6-value mode), each plus `margin`
-        // values: either endpoint may move inside the range by up to `inset` (leaving the outermost values to the
-        // nearest entry) and outside it by up to `outset`, and both together outside by up to `extend` (the span grows
-        // by at most that). In the 6-value mode, up to `trim` of the smallest or largest inner values may also go to the
-        // fixed 0 / max entries.
-        struct Region {
-            i32 inset = 0;
-            i32 outset = 0;
-            i32 extend = 0;
-            i32 margin = 0;
-            u32 trim = 0;
-        };
-
-        // An outset that never binds (more quarter steps than any span has).
-        constexpr i32 any = 1000;
-
-        // The regions of Balanced, High and Production (stages 0, 1, 2), each per mode: the 8-value mode, then the
-        // 6-value mode for blocks with a 0 or max value, then for the other blocks (where it seldom wins, so Balanced
-        // tries only their range). Tuned on the real masks and normal maps against the exhaustive optimum: the
-        // image-mean PSNR gaps are about 0.026 / 0.017 dB (masks / normals) at Balanced, 0.009 / 0.007 at High and
-        // 0.0017 / 0.0011 at Production.
-        constexpr Region regions[3][3] = {
-            {{.inset = 4, .outset = any, .extend = 5, .margin = 1}, {.inset = 6, .outset = any, .extend = 8, .margin = 1, .trim = 1}, {}},
-            {{.inset = 4, .outset = any, .extend = 12, .margin = 2}, {.inset = 6, .outset = any, .extend = 12, .margin = 2, .trim = 2},
-                {.inset = 2, .outset = 2, .extend = 4, .margin = 1, .trim = 1}},
-            {{.inset = 6, .outset = 6, .extend = 24, .margin = 3}, {.inset = 6, .outset = 6, .extend = 24, .margin = 3, .trim = 2},
-                {.inset = 6, .outset = any, .extend = 12, .margin = 3, .trim = 2}},
-        };
         [[nodiscard]] constexpr auto region_of(u32 stage, bool eight, bool extreme) -> const Region& { return regions[stage][eight ? 0 : (extreme ? 1 : 2)]; }
-
-        constexpr u32 refine_passes = 2;
-        constexpr u32 hill_climb_steps = 64;
-
-        // D3D interpolation weights (out of 65536) of the 8-value and 6-value modes, as bcdec's precise path uses.
-        constexpr u32 w6[6] = {9363, 18724, 28086, 37450, 46812, 56173};
-        constexpr u32 w4[4] = {13107, 26215, 39321, 52429};
 
         // The error of no pair yet (above every real error, below 2^31: compares the same as i32 and u32).
         constexpr u32 none = 0x7FFFFFFFu;
 
         constexpr i32 lane_index[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
-
-        // Realtime's inset, (s + 12) / 24 for a span s in 0..255, as a multiply and a shift.
-        constexpr i32 inset_multiplier = 2731;
-        static_assert([] {
-            for(i32 n = 0; n <= 267; ++n) {
-                if(((n * inset_multiplier) >> 16) != n / 24) { return false; }
-            }
-            return true;
-        }());
 
         // The index of the lowest set bit of x != 0.
         [[nodiscard]] SLOP_KERNEL_FORCE_INLINE auto lowest_bit(u64 x) -> u32 {
@@ -1745,7 +1699,6 @@ namespace slop::detail::bc4 {
             // +-1 steps of either or both endpoints from the best pair, in a fixed order, while one lowers the error.
             void hill_climb() {
                 SLOP_PROFILE(stage_hill_climb);
-                static constexpr i32 moves[8][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-1, -1}, {1, 1}, {-1, 1}, {1, -1}};
                 const auto m = static_cast<i32>(max_value);
                 for(u32 step = 0; step < hill_climb_steps; ++step) {
                     const Pair start = best;
@@ -1755,7 +1708,7 @@ namespace slop::detail::bc4 {
                     i32 e1[slots];
                     bool valid[8];
                     for(u32 k = 0; k < slots; ++k) {
-                        const auto& move = moves[k < 8 ? k : 0];
+                        const auto& move = hill_climb_moves[k < 8 ? k : 0];
                         const i32 a = static_cast<i32>(start.e0) + move[0];
                         const i32 b = static_cast<i32>(start.e1) + move[1];
                         const bool in = a >= 0 && a <= m && b >= 0 && b <= m;

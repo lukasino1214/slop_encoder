@@ -1,4 +1,5 @@
 #include "bc4.hpp"
+#include "bc4_tuning.hpp"
 
 // Runs the channel kernel (src/bc4_kernel.hpp) of the widest instruction set the CPU and the OS support (best_isa(),
 // src/kernel_isa.cpp). The kernels give the same bytes, so the choice changes only the speed. Also the span tables of
@@ -10,19 +11,15 @@
 
 namespace slop::detail {
     namespace {
-        // D3D interpolation weights (out of 65536) of the 8-value and 6-value modes, as bcdec's precise path uses.
-        constexpr std::array<u32, 6> w6 = {9363, 18724, 28086, 37450, 46812, 56173};
-        constexpr std::array<u32, 4> w4 = {13107, 26215, 39321, 52429};
-
         // The palette of span d minus its base endpoint (e1 in the 8-value mode, e0 in the 6-value mode), without the
         // 6-value mode's fixed entries; that mode repeats offset 0 in the last two places.
         [[nodiscard]] auto offsets(bool eight, u32 d) -> std::array<i32, 8> {
             std::array<i32, 8> o = {};
             o[1] = static_cast<i32>(d);
             if(eight) {
-                for(u32 k = 0; k < 6; ++k) { o[k + 2] = static_cast<i32>((w6[5 - k] * d + 32768) >> 16); }
+                for(u32 k = 0; k < 6; ++k) { o[k + 2] = static_cast<i32>((bc4::w6[5 - k] * d + 32768) >> 16); }
             } else {
-                for(u32 k = 0; k < 4; ++k) { o[k + 2] = static_cast<i32>((w4[k] * d + 32768) >> 16); }
+                for(u32 k = 0; k < 4; ++k) { o[k + 2] = static_cast<i32>((bc4::w4[k] * d + 32768) >> 16); }
             }
             return o;
         }

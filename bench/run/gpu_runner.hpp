@@ -3,9 +3,12 @@
 #include <run/runner.hpp>
 
 namespace slopbench {
-    // `slopbench gpu`: the CUDA BC1 encoder (include/slop/bc1_cuda.hpp) on the BC1 images of the corpus, timed the way
-    // texbench times NVTT 3 on the GPU, so the rows of both can be compared (tools/summarize.py merges their CSVs). Only in
-    // builds with SLOP_CUDA.
+    // `slopbench gpu`: the CUDA encoders (include/slop/bc1_cuda.hpp, bc45_cuda.hpp) on the corpus images of their formats,
+    // timed the way texbench times NVTT 3 on the GPU, so the rows of both can be compared (tools/summarize.py merges their
+    // CSVs). Only in builds with SLOP_CUDA.
+
+    // The formats with a CUDA encoder.
+    inline constexpr std::array gpu_formats = {BcFormat::BC1, BcFormat::BC4, BcFormat::BC5};
 
     // Untimed encodes before each timed loop: allocations, the CUDA context and the GPU clocks ramping up.
     inline constexpr u32 gpu_warmup_encodes = 3;
@@ -62,7 +65,8 @@ namespace slopbench {
         usize mismatches = 0;  // jobs whose bytes differ from the CPU encoder's
         usize failures = 0;    // jobs that failed for another reason
     };
-    // Every selected (image, tier, weighting) in corpus order, one encode in flight at a time. RunOptions::presets are the
-    // tiers. Each result's bytes are compared with the CPU encoder's.
+    // Every selected (image, format, tier, weighting) in corpus order, one encode in flight at a time. RunOptions::presets are
+    // the tiers; the images' own formats without a CUDA encoder are left out. Each result's bytes are compared with the CPU
+    // encoder's.
     auto run_gpu_benchmark(std::span<const CorpusImage> images, const RunOptions& options, const GpuInfo& gpu, const GpuRunCallbacks& callbacks) -> GpuRun;
 }

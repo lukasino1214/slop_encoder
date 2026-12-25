@@ -1,4 +1,4 @@
-# The CUDA encoder (slop::cuda, include/slop/bc1_cuda.hpp): optional, and off where there is no nvcc. The library itself
+# The CUDA encoders (slop::cuda; include/slop/bc1_cuda.hpp, bc45_cuda.hpp): optional, and off where there is no nvcc. The library itself
 # (slop::coder) never needs CUDA.
 #
 #   SLOP_CUDA                  builds it. The default is on when slop_coder is the top-level project and nvcc works.
@@ -32,7 +32,7 @@ if(NOT DEFINED SLOP_CUDA AND PROJECT_IS_TOP_LEVEL)
         unset(CMAKE_CUDA_COMPILER CACHE)  # so that SLOP_CUDA=ON looks again
     endif()
 endif()
-option(SLOP_CUDA "Build the CUDA BC1 encoder (slop::cuda)" ${_slop_cuda_default})
+option(SLOP_CUDA "Build the CUDA BC1, BC4 and BC5 encoders (slop::cuda)" ${_slop_cuda_default})
 if(NOT SLOP_CUDA)
     return()
 endif()
@@ -43,7 +43,7 @@ if(NOT CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA")
 endif()
 find_package(CUDAToolkit REQUIRED)
 
-add_library(slop_cuda STATIC "src/cuda/bc1_cuda.cu")
+add_library(slop_cuda STATIC "src/cuda/encoder.cu" "src/cuda/bc1_cuda.cu" "src/cuda/bc4_cuda.cu")
 add_library(slop::cuda ALIAS slop_cuda)
 set_target_properties(slop_cuda PROPERTIES CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON CUDA_EXTENSIONS OFF CUDA_RUNTIME_LIBRARY Static)
 target_include_directories(slop_cuda PRIVATE "src")

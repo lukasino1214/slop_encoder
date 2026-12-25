@@ -477,9 +477,11 @@ namespace {
         }
         RunOptions options;
         if(!parse_selection(args, options)) { return 1; }
-        if(!options.formats.empty() && options.formats != std::vector{BcFormat::BC1}) {
-            fmt::println(stderr, "slopbench gpu encodes bc1 only");
-            return 1;
+        for(const BcFormat format : options.formats) {
+            if(!std::ranges::contains(gpu_formats, format)) {
+                fmt::println(stderr, "slopbench gpu encodes bc1, bc4 and bc5, not {}", format_info(format).id);
+                return 1;
+            }
         }
         for(const auto& preset : options.presets) {
             if(std::ranges::none_of(slop::all_tiers, [&preset](slop::Tier tier) { return preset == slop::tier_name(tier); })) {
@@ -572,7 +574,7 @@ namespace {
         const f64 wall = std::chrono::duration<f64>(std::chrono::steady_clock::now() - start).count();
         if(auto written = write_metadata(json_path, metadata, run.results.size(), wall); !written) { fmt::println(stderr, "{}", written.error()); }
         if(run.results.empty()) {
-            fmt::println("No results: no BC1 image matched (see `slopbench list`).");
+            fmt::println("No results: no image of the CUDA encoders' formats matched (see `slopbench list`).");
             return 1;
         }
         fmt::print("{}", format_gpu_summary(run.results));
@@ -593,7 +595,7 @@ auto main(int argc, char** argv) -> i32 {
         parser.positional_help("<run|list|corpus|selftest|kernels|gpu>");
         // clang-format off
         parser.add_options()
-            ("command", "run, list, corpus (decode and describe every image), selftest, kernels (the BC1-BC3 colour, BC4/BC5 channel, BC6H and BC7 kernels of every instruction set on the corpus blocks), or gpu (the CUDA BC1 encoder, in builds with SLOP_CUDA)", cxxopts::value<std::string>()->default_value("list"), "<command>")
+            ("command", "run, list, corpus (decode and describe every image), selftest, kernels (the BC1-BC3 colour, BC4/BC5 channel, BC6H and BC7 kernels of every instruction set on the corpus blocks), or gpu (the CUDA BC1, BC4 and BC5 encoders, in builds with SLOP_CUDA)", cxxopts::value<std::string>()->default_value("list"), "<command>")
             ("assets", "Corpus folder with one subfolder per category", cxxopts::value<std::string>(), "<folder>")
             ("encoders", "Comma-separated encoders (default: all)", cxxopts::value<std::string>(), "<list>")
             ("presets", "Comma-separated presets (default: every preset of each encoder)", cxxopts::value<std::string>(), "<list>")

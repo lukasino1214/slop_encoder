@@ -8,10 +8,10 @@
 // order as there (and the compiler may not fuse any, see cmake/cuda.cmake). Where this code computes something another way,
 // the result is an integer both ways, small enough to be exact in a float.
 
+#include "common.cuh"
+
 #include "bc1.hpp"
 #include "bc1_tables.hpp"
-
-#define SLOP_GPU __device__ __forceinline__
 
 namespace slop::detail::bc1::gpu {
     constexpr f32 infinity = std::numeric_limits<f32>::infinity();

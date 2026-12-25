@@ -147,7 +147,7 @@ endif()
 slop_use_cxx26(slop_coder)
 set_project_warnings(slop_coder)
 
-# The BC1 encoder on NVIDIA GPUs (slop::cuda), when SLOP_CUDA is on.
+# The BC1, BC4 and BC5 encoders on NVIDIA GPUs (slop::cuda), when SLOP_CUDA is on.
 include(cmake/cuda.cmake)
 
 if(SLOP_BUILD_BENCH OR SLOP_BUILD_TESTS)
@@ -221,7 +221,7 @@ if(SLOP_BUILD_BENCH)
         ${SLOP_REFERENCE_LIBRARIES}
     )
 
-    # slopbench gpu: the CUDA encoder.
+    # slopbench gpu: the CUDA encoders.
     if(SLOP_CUDA)
         target_sources(slopbench PRIVATE "bench/run/gpu_runner.cpp")
         target_link_libraries(slopbench PRIVATE slop::cuda CUDA::cudart_static)
@@ -265,9 +265,9 @@ if(SLOP_BUILD_TESTS)
         target_compile_definitions(slop_kernel_tests PRIVATE SLOP_JUDGE_TESTS=1 ${SLOP_KERNEL_DEFINITIONS})
     endif()
 
-    # The CUDA encoder against the CPU encoder; skipped (exit code 77) on a machine without a CUDA device.
+    # The CUDA encoders against the CPU encoder; skipped (exit code 77) on a machine without a CUDA device.
     if(SLOP_CUDA)
-        add_executable(slop_cuda_tests "tests/cuda_tests.cpp")
+        add_executable(slop_cuda_tests "tests/cuda_tests.cpp" "tests/cuda_bc45_tests.cpp")
         set_project_warnings(slop_cuda_tests)
         slop_use_cxx26(slop_cuda_tests)
         target_link_libraries(slop_cuda_tests PRIVATE slop::cuda CUDA::cudart_static)

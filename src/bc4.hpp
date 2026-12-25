@@ -18,7 +18,7 @@ namespace slop::detail {
     //               for blocks with a 0 or max value, also the 6-value mode on the range of the other values (its
     //               palette holds 0 and max exactly).
     //   Fast:       one least-squares pass from the best pair of each mode.
-    //   Balanced:   every pair in a region around the range of the values (bc4_kernel.hpp's `regions`) in the
+    //   Balanced:   every pair in a region around the range of the values (bc4_tuning.hpp's `regions`) in the
     //               8-value mode; for blocks with a 0 or max value, the same in the 6-value mode, also around the range
     //               left when the smallest or largest other value goes to the fixed 0 / max entry; for the other
     //               blocks, only the 6-value pair of the range (it seldom wins on them); then least squares.

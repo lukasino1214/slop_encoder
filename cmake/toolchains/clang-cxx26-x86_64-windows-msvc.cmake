@@ -72,8 +72,8 @@ list(REMOVE_DUPLICATES LINK_DIRECTORIES)
 set(LINK_DIRECTORIES ${LINK_DIRECTORIES} CACHE STRING "")
 link_directories(BEFORE ${LINK_DIRECTORIES})
 
-# nvcc compiles the CUDA encoder with cl.exe and the MSVC STL, which does not link with code built on libc++.
-set(SLOP_CUDA OFF CACHE BOOL "Build the CUDA BC1 encoder (slop::cuda)")
+# nvcc compiles the CUDA encoders with cl.exe and the MSVC STL, which does not link with code built on libc++.
+set(SLOP_CUDA OFF CACHE BOOL "Build the CUDA BC1, BC4 and BC5 encoders (slop::cuda)")
 
 # No clang-scan-deps in the install; luna doesn't use modules.
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF CACHE BOOL "" FORCE)
