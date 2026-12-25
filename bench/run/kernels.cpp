@@ -165,10 +165,11 @@ namespace slopbench {
                 bc1::encode_color_blocks_with(isa, set.pixels.data(), count, job.color, out.data(), 8);
                 return;
             }
-            const usize stride = 8 * set.channels.size();
-            for(usize c = 0; c < set.channels.size(); ++c) {
-                bc4::encode_channel_blocks_with(isa, set.pixels.data(), count, set.channels[c], job.channel, out.data() + 8 * c, stride);
+            if(set.channels.size() == 2) {
+                bc4::encode_channel_pair_blocks_with(isa, set.pixels.data(), count, job.channel, out.data(), 16);  // BC5
+                return;
             }
+            bc4::encode_channel_blocks_with(isa, set.pixels.data(), count, set.channels[0], job.channel, out.data(), 8);
         }
 
 #if defined(SLOP_KERNEL_PROFILE)

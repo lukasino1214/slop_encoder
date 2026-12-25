@@ -6,9 +6,9 @@
 # the kernel. An inline function with external linkage (from a standard header, say) is emitted in every object that
 # uses it, and the linker keeps one copy for the whole program, whichever it likes. If it keeps the AVX-512 copy, every caller of that function
 # crashes on a CPU without AVX-512, wherever the call is. So every external function an ISA object defines, other than
-# its entry points (encode_color_blocks_<isa>, encode_channel_blocks_<isa>, encode_bc6h_blocks_<isa>,
-# encode_bc7_blocks_<isa>, and search_chunk_avx2, which the AVX-512 channel kernels call), must use only baseline
-# instructions.
+# its entry points (encode_color_blocks_<isa>, encode_channel_blocks_<isa>, encode_channel_pair_blocks_<isa>,
+# encode_bc2_alpha_blocks_<isa>, encode_bc6h_blocks_<isa>, encode_bc7_blocks_<isa>, and search_chunk_avx2, which the
+# AVX-512 channel kernels call), must use only baseline instructions.
 #
 #   cmake -DNM=<llvm-nm> -DOBJDUMP=<llvm-objdump> "-DOBJECTS=<object>|<object>|..." -P check_kernel_objects.cmake
 #
@@ -55,7 +55,7 @@ foreach(object IN LISTS objects)
     foreach(line IN LISTS lines)
         if(line MATCHES "^[0-9a-fA-F ]* [TW] (.+)$")
             set(symbol "${CMAKE_MATCH_1}")
-            if(NOT symbol MATCHES "encode_(color|channel|bc6h|bc7)_blocks_|search_chunk_avx2")
+            if(NOT symbol MATCHES "encode_(color|channel|channel_pair|bc2_alpha|bc6h|bc7)_blocks_|search_chunk_avx2")
                 list(APPEND shared "${symbol}")
             endif()
         endif()

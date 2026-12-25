@@ -232,55 +232,71 @@ Speed of the BC1 kernels, in Mpix/s, with 0.3.0 in brackets (the same bytes):
 The perceptual metric keeps the float error, so it gains less.
 
 How BC4, BC5 and BC3 alpha run:
-- The same way as BC1–BC3: a kernel for each instruction set (SSE4.2, AVX2, AVX-512 and AVX-512 VNNI on x86-64, the
-  compiler's default elsewhere), picked at run time. Every kernel gives the bytes of 0.4.0's scalar encoder.
-- Realtime, Fast and the final indices run one block per 32-bit lane, with two pixels per lane (pixel i and pixel
-  i + 8 in its 16-bit halves). A palette entry is then one 16-bit multiply-add, and a pixel pair's error a few 16-bit
-  operations.
-- The region search of Balanced and above runs one block at a time. The base endpoints of a row of pairs with the same
-  span fill 16-bit lanes, 16 to a vector. Each pixel adds its error from the span table, read at an offset, and a
-  chunk of the row stops early once no lane can beat the best pair any more.
+- The same way as BC1–BC3: a kernel for each instruction set (SSE4.2, AVX2, AVX-512 and AVX-512 VNNI on x86-64, and
+  AVX-VNNI; the compiler's default elsewhere), picked at run time. Every kernel gives the bytes of 0.4.0's scalar
+  encoder.
+- Realtime, Fast and the final indices run one block per 32-bit lane. `pshufb` takes each block's channel bytes
+  straight from its pixels (`vld4q_u8` on NEON). For the palette a lane holds two pixels, pixel i and pixel i + 8 in
+  its 16-bit halves, so a palette entry is one 16-bit multiply-add. For the error it holds four, as bytes: |x − p| is
+  two saturating subtracts, and the squares are `pmaddubsw` and `pmaddwd` (`vpdpbusd` with VNNI, `umull` on NEON).
+  That is exact while every distance is below 128, as nearly always; otherwise the 16-bit error runs.
+- BC5 runs both channels in one pass and stores each block's 16 bytes together.
+- The region search of Balanced and above runs one block at a time. The base endpoints of a row of pairs with the
+  same span fill vector lanes, and each pixel adds its error from the span table, read at an offset. The table comes
+  twice, in 16-bit entries and in 8-bit entries capped at 255 (about 830 KB in all, filled on first use). While a
+  mode's best error is above 255 a row runs on 16-bit lanes, 16 to a vector. From then on it runs on bytes, 16 to a
+  128-bit vector: saturating byte sums are exact below a best of at most 255.
+- A region queues its rows' chunks, sums four of them in each pass over the pixels, and judges them in order. It skips
+  the rows whose span leaves the pixels at the range's ends too far from both endpoints to beat the best pair (an
+  exact bound).
 - Balanced's least squares then run one block per lane, on just the blocks that still have an error. High and
   Production run every stage one block at a time instead, since their stages read nearby rows of the span table,
   which then stay in the cache. The least-squares and hill-climb candidates of a block are evaluated together, one per
   lane, and judged in order.
 - The AVX-512 kernels run the AVX2 kernel's per-block search: its rows and candidate sets are short, and on Zen 4 a
-  512-bit vector that is half used costs as much as a full one.
+  512-bit vector that is half used costs as much as a full one. In the native build the AVX2 kernel gets AVX-512VL's
+  instructions anyway. Without `SLOP_NATIVE` it does not, and Balanced and up run 2–5% slower there.
 - A block whose error reaches 0 skips the later stages.
+- The AVX-VNNI kernel (Intel's cores from Alder Lake on, which lack AVX-512) is AVX2 with the VEX `vpdpwssd` and
+  `vpdpbusd`, and runs its own search. The Ryzen below has no AVX-VNNI, so that kernel is not measured. It is tested
+  there with both instructions replaced by exact AVX2 sequences.
+- BC2's explicit alpha runs in the same kernels: (a + 8) / 17 as `pmulhuw` by 3856 (the same quotient for every
+  byte), and the nibble pairs by `pmaddubsw`.
 
-Speed of the channel kernels, in Mpix/s (for BC5, both channels of a pixel):
+Speed of the channel kernels, in Mpix/s (for BC5, both channels of a pixel), with 0.7.0 in brackets (the same bytes):
 - Measured with `slopbench kernels --modes bc4,bc5,bc3a` on `assets_quick`: 8.4 Mpix of BC4 blocks and 1.1 Mpix of
   BC5 blocks.
 - One thread on the same Ryzen 9 7950X, best of two runs.
 
 | BC4 | SSE4.2 | AVX2 | AVX-512 | AVX-512 VNNI |
 |---|---|---|---|---|
-| Realtime | 1143 | 1896 | 1971 | 1967 |
-| Fast | 496 | 816 | 887 | 862 |
-| Balanced | 92.5 | 128 | 131 | 129 |
-| High | 36.5 | 44.9 | 45.2 | 45.0 |
-| Production | 19.8 | 24.0 | 23.8 | 23.7 |
+| Realtime | 1270 (1143) | 2073 (1896) | 2273 (1971) | 2309 (1967) |
+| Fast | 537 (496) | 893 (816) | 973 (887) | 994 (862) |
+| Balanced | 129 (92.5) | 165 (128) | 169 (131) | 171 (129) |
+| High | 53.0 (36.5) | 57.5 (44.9) | 57.7 (45.2) | 57.9 (45.0) |
+| Production | 30.2 (19.8) | 32.2 (24.0) | 32.1 (23.8) | 32.2 (23.7) |
 
 | BC5 | SSE4.2 | AVX2 | AVX-512 | AVX-512 VNNI |
 |---|---|---|---|---|
-| Realtime | 558 | 959 | 1019 | 1027 |
-| Fast | 225 | 386 | 408 | 399 |
-| Balanced | 31.8 | 43.6 | 45.7 | 45.2 |
-| High | 11.7 | 14.6 | 14.6 | 14.6 |
-| Production | 6.21 | 7.57 | 7.54 | 7.57 |
+| Realtime | 648 (558) | 1158 (959) | 1278 (1019) | 1281 (1027) |
+| Fast | 244 (225) | 427 (386) | 470 (408) | 481 (399) |
+| Balanced | 44.1 (31.8) | 56.3 (43.6) | 59.1 (45.7) | 59.2 (45.2) |
+| High | 16.7 (11.7) | 18.3 (14.6) | 18.4 (14.6) | 18.4 (14.6) |
+| Production | 8.94 (6.21) | 9.66 (7.57) | 9.71 (7.54) | 9.70 (7.57) |
 
 BC3's alpha runs at about BC4's speed. Through `slop::encode` (`slopbench run` on `assets_quick`, one run each), in
-Mpix/s with 0.4.0 in brackets. Every quality column is the same:
+Mpix/s with 0.7.0 in brackets. Every quality column is the same:
 
-| Tier | BC4 | BC5 | BC3 |
-|---|---|---|---|
-| Realtime | 1687 (753) | 967 (401) | 268 (261) |
-| Fast | 802 (343) | 413 (141) | 202 (142) |
-| Balanced | 124 (54.8) | 45.3 (18.1) | 46.4 (29.1) |
-| High | 38.9 (23.3) | 14.7 (7.47) | 20.5 (12.6) |
-| Production | 21.7 (12.3) | 7.43 (3.84) | 10.8 (5.47) |
+| Tier | BC4 | BC5 | BC3 | BC2 |
+|---|---|---|---|---|
+| Realtime | 2057 (1687) | 1213 (952) | 319 (311) | 362 (321) |
+| Fast | 881 (772) | 472 (408) | 202 (199) | 254 (231) |
+| Balanced | 168 (131) | 57.9 (45.4) | 49.7 (46.0) | 75.6 (74.4) |
+| High | 56.7 (44.9) | 17.9 (14.6) | 22.3 (20.3) | 41.5 (41.6) |
+| Production | 31.1 (23.7) | 9.30 (7.30) | 11.6 (10.6) | 22.5 (23.0) |
 
-BC3's colour runs on the BC1 kernel, which is unchanged, so BC3 gains only where its alpha took most of the time.
+BC2's and BC3's colour runs on the BC1 kernel, which is unchanged, so they gain only where their alpha took much of
+the time.
 
 How BC6H runs:
 - A kernel for each instruction set, as for BC1–BC5 (SSE4.2, AVX2, AVX-512 and AVX-512 VNNI on x86-64, the
@@ -288,7 +304,7 @@ How BC6H runs:
   (src/bc6h.cpp) runs instead. Every kernel gives the scalar encoder's bytes, and the tests compare them block by
   block.
 - BC6H also has an AVX-VNNI kernel: AVX2 with the VEX `vpdpwssd` of Intel's cores from Alder Lake on, which lack
-  AVX-512. BC1–BC5 and BC7 run their AVX2 kernel there. The Ryzen below has no AVX-VNNI, so that kernel is not
+  AVX-512. BC4/BC5 have one too; BC1–BC3 colour and BC7 run their AVX2 kernel there. The Ryzen below has no AVX-VNNI, so that kernel is not
   measured. It is tested there with `vpdpwssd` replaced by `vpmaddwd` and an add.
 - One block per lane for the fitting, the quantization, the shape ranking and every candidate's error: 16 blocks per
   vector with AVX-512, 8 with AVX2, 4 with SSE4.2. Shapes are tried in the order of their ranks only, so a block's

@@ -62,8 +62,8 @@ namespace slop {
 
         // BC1, BC2 and BC3: the blocks of rows first_row .. first_row + rows - 1 in raster order, in runs of up to
         // color_run blocks, so the colour kernel fills its vectors (one block per lane) and can pack the blocks that
-        // need its slower stages together. BC2's alpha is encoded block by block, BC3's once per run, by the channel
-        // kernel from the same pixels.
+        // need its slower stages together. The alpha (BC2's explicit, BC3's by the channel kernel) is encoded once per
+        // run from the same pixels.
         constexpr u32 color_run = 256;
 
         void encode_color_rows(Format format, const Surface& surface, std::size_t pitch, u32 first_row, u32 rows, u32 columns, const Settings& settings, u8* out) {
@@ -79,21 +79,20 @@ namespace slop {
                 const auto count = static_cast<u32>(total - start < color_run ? total - start : color_run);
                 u8* dst = out + start * block_bytes;
                 for(u32 b = 0; b < count; ++b) {
-                    u32* block = &pixels[b * 16];
-                    source.load(bx, block);
-                    if(format == Format::BC2) { encode_bc2_alpha(block, dst + b * block_bytes); }
+                    source.load(bx, &pixels[b * 16]);
                     if(++bx == columns) {
                         bx = 0;
                         source = BlockRowWords(surface, pitch, ++by);
                     }
                 }
+                if(format == Format::BC2) { encode_bc2_alpha_blocks(pixels.data(), count, dst, block_bytes); }
                 if(format == Format::BC3) { encode_channel_blocks(pixels.data(), count, 3, alpha_params, dst, block_bytes); }
                 encode_color_blocks(pixels.data(), count, settings, alpha, alpha ? dst + 8 : dst, block_bytes);
             }
         }
 
-        // BC4 and BC5: the same raster order and runs, one call of the channel kernel per run and channel (BC5's R
-        // block first in each 16 bytes, then G).
+        // BC4 and BC5: the same raster order and runs, one call of the channel kernel per run (BC5: both channels in
+        // one pass, R's block first in each 16 bytes, then G's).
         constexpr u32 channel_run = 256;
 
         void encode_channel_rows(Format format, const Surface& surface, std::size_t pitch, u32 first_row, u32 rows, u32 columns, const Settings& settings, u8* out) {
@@ -116,8 +115,11 @@ namespace slop {
                         source = BlockRowWords(surface, pitch, ++by);
                     }
                 }
-                encode_channel_blocks(pixels.data(), count, 0, params, dst, block_bytes);
-                if(two) { encode_channel_blocks(pixels.data(), count, 1, params, dst + 8, block_bytes); }
+                if(two) {
+                    encode_channel_pair_blocks(pixels.data(), count, params, dst, block_bytes);
+                } else {
+                    encode_channel_blocks(pixels.data(), count, 0, params, dst, block_bytes);
+                }
             }
         }
 

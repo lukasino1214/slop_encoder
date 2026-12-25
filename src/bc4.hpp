@@ -42,11 +42,17 @@ namespace slop::detail {
     // offsets that depend on d alone; entry j of a row is the squared distance from u = 255 - j (a pixel value minus
     // the base, -255..255) to the nearest offset, capped at 255 squared. Lane l of a chunk of bases from c reads pixel
     // value x at entry 255 - x + c + l, so a row has 511 entries and span_padding more (all ones) for the lanes of a
-    // chunk past the row's last base. Filled on first use (about 560 KB, never freed); thread-safe.
+    // chunk past the row's last base. A second, narrow copy holds min(entry, 255) in bytes (padding 0xFF), for the rows
+    // whose best error so far is at most 255: below that the two give the same sums. Filled on first use (about 830 KB,
+    // never freed); thread-safe.
     inline constexpr u32 span_padding = 33;
     inline constexpr u32 span_row = 511 + span_padding;
     [[nodiscard]] constexpr auto span_row_of(bool eight, u32 d) -> u32 { return ((eight ? 256u : 0u) + d) * span_row; }
-    [[nodiscard]] auto span_tables() -> const u16*;
+    struct SpanTablePointers {
+        const u16* wide = nullptr;
+        const u8* narrow = nullptr;
+    };
+    [[nodiscard]] auto span_tables() -> SpanTablePointers;
 
     // Encodes channel `channel` (0 = R ... 3 = A) of count blocks as 8-byte BC4 blocks, block b to out + b * stride.
     // pixels: 16 per block, row-major, one u32 per pixel with R in the low byte (count * 16 words), as
@@ -56,16 +62,31 @@ namespace slop::detail {
     // Needs kernels_available().
     void encode_channel_blocks(const u32* pixels, u32 count, u32 channel, const ChannelParams& params, u8* out, std::size_t stride);
 
+    // BC5: channels 0 (R) and 1 (G) of count blocks in one pass, R's 8 bytes to out + b * stride and G's to the 8 after
+    // them. The same bytes as encode_channel_blocks on channel 0 at out and on channel 1 at out + 8.
+    void encode_channel_pair_blocks(const u32* pixels, u32 count, const ChannelParams& params, u8* out, std::size_t stride);
+
+    // BC2's explicit alpha (encode_bc2_alpha) of count blocks, block b to out + b * stride, on SIMD vectors.
+    void encode_bc2_alpha_blocks(const u32* pixels, u32 count, u8* out, std::size_t stride);
+
     namespace bc4 {
         // One kernel, for tests and benchmarks; isa must be available.
         void encode_channel_blocks_with(Isa isa, const u32* pixels, u32 count, u32 channel, const ChannelParams& params, u8* out, std::size_t stride);
+        void encode_channel_pair_blocks_with(Isa isa, const u32* pixels, u32 count, const ChannelParams& params, u8* out, std::size_t stride);
+        void encode_bc2_alpha_blocks_with(Isa isa, const u32* pixels, u32 count, u8* out, std::size_t stride);
 
         // The kernels (src/bc4_kernel_<isa>.cpp), each compiled for its instruction set.
-        void encode_channel_blocks_sse42(const u32* pixels, u32 count, u32 channel, const ChannelParams& params, u8* out, std::size_t stride);
-        void encode_channel_blocks_avx2(const u32* pixels, u32 count, u32 channel, const ChannelParams& params, u8* out, std::size_t stride);
-        void encode_channel_blocks_avx512(const u32* pixels, u32 count, u32 channel, const ChannelParams& params, u8* out, std::size_t stride);
-        void encode_channel_blocks_avx512vnni(const u32* pixels, u32 count, u32 channel, const ChannelParams& params, u8* out, std::size_t stride);
-        void encode_channel_blocks_default(const u32* pixels, u32 count, u32 channel, const ChannelParams& params, u8* out, std::size_t stride);
+#define SLOP_BC4_KERNEL(isa)                                                                                                                  \
+    void encode_channel_blocks_##isa(const u32* pixels, u32 count, u32 channel, const ChannelParams& params, u8* out, std::size_t stride); \
+    void encode_channel_pair_blocks_##isa(const u32* pixels, u32 count, const ChannelParams& params, u8* out, std::size_t stride);         \
+    void encode_bc2_alpha_blocks_##isa(const u32* pixels, u32 count, u8* out, std::size_t stride);
+        SLOP_BC4_KERNEL(sse42)
+        SLOP_BC4_KERNEL(avx2)
+        SLOP_BC4_KERNEL(avxvnni)
+        SLOP_BC4_KERNEL(avx512)
+        SLOP_BC4_KERNEL(avx512vnni)
+        SLOP_BC4_KERNEL(default)
+#undef SLOP_BC4_KERNEL
 
         // The kernels work in chunks of up to `chunk` blocks. A chunk's blocks between their passes: the best pair over
         // both modes, of the 8-value mode (e0 > e1) and of the 6-value mode (e0 <= e1), each with its error. Plain
@@ -80,7 +101,7 @@ namespace slop::detail {
         // blocks (block b is pixels[16 b ..]), for the blocks whose error is not 0 yet. pass 0: Balanced's regions;
         // otherwise every stage up to the tier's. The AVX-512 kernels run it for their own: its rows of base endpoints
         // and its candidate sets are short, and a 512-bit vector only half used costs as much as a full one.
-        void search_chunk_avx2(const u32* pixels, u32 n, u32 channel, const ChannelParams& params, const u16* spans, ChunkState& state, u32 pass);
+        void search_chunk_avx2(const u32* pixels, u32 n, u32 channel, const ChannelParams& params, const SpanTablePointers& spans, ChunkState& state, u32 pass);
 
 #if defined(SLOP_KERNEL_PROFILE)
         // Benchmarks only (CMake option SLOP_KERNEL_PROFILE): time-stamp counter cycles spent in each stage of the
@@ -102,6 +123,7 @@ namespace slop::detail {
 #endif
     }
 
-    // BC2's explicit alpha: 4 bits per pixel, each rounded to the nearest of the 16 levels.
+    // BC2's explicit alpha: 4 bits per pixel, each rounded to the nearest of the 16 levels. Scalar, one block: the
+    // reference for encode_bc2_alpha_blocks.
     void encode_bc2_alpha(const u32* pixel16, u8* out8);
 }

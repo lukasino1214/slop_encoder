@@ -12,21 +12,27 @@
 // below it and then its own, so a block's error never rises from one tier to the next. Everything is integer arithmetic
 // except one f32 division per least-squares endpoint, which is exact (IEEE) in every instruction set.
 //
-// The work comes in passes over chunks of up to 256 blocks (encode_chunk):
-//   - The front: Realtime and Fast, one block per lane of i32 vectors (ChannelKernel). The pixels are SWAR pairs,
-//     pixel i in the low and pixel i + 8 in the high half of a lane, so the distances and their squares are 16-bit
-//     operations and multiply-adds (madd16): a palette entry is one madd16, and a pixel pair's distance to it three
-//     16-bit operations.
+// The work comes in passes over chunks of up to 256 blocks (encode_chunk; BC5's two channels in the same pass):
+//   - The front: Realtime and Fast, one block per lane of i32 vectors (ChannelKernel). pshufb takes a block's channel
+//     bytes straight to SWAR pairs, pixel i in the low and pixel i + 8 in the high half of a lane: a palette entry is
+//     one 16-bit multiply-add (madd16). The errors run on bytes, four pixels per lane: |x - p| by two saturating
+//     subtracts, the squares by pmaddubsw and pmaddwd (vpdpbusd with VNNI), exact while every distance is below 128,
+//     as nearly always; otherwise the 16-bit judge (error16) runs.
 //   - The search: Balanced, High and Production, for the blocks whose error is not 0 yet. Its regions run one block at
-//     a time (Search): rows of pairs with the same span d, the base endpoints in vector lanes (u16), and each pixel's
-//     error along a row is one row of the span tables (bc4.hpp) read at an offset, two operations per pixel and chunk
-//     of bases. Balanced's least squares then run on those blocks packed into the lanes, as Fast's do (one block's
-//     least squares are a chain of dependent steps). From High on, a block runs every stage in one go instead, its
-//     least squares too (the indices with the 16 pixels in vector lanes), as its stages read nearby rows of the span
-//     tables, which then stay in the cache. The least-squares and hill climb candidates of one block are evaluated
-//     together, one per lane, then judged in order. The AVX-512 kernels run the AVX2 kernel's per-block search: its
-//     rows and candidate sets are short, and a 512-bit vector only half used costs as much as a full one.
-//   - The store: the winner's indices, one block per lane again.
+//     a time (Search): rows of pairs with the same span d, the base endpoints in vector lanes, and each pixel's error
+//     along a row is one row of the span tables (bc4.hpp) read at an offset. While a mode's best error is above 255 a
+//     row runs on the 16-bit table, then on the 8-bit one (entries capped at 255), 16 lanes to a 128-bit vector,
+//     where saturating byte sums are exact below the best. A region queues its rows' chunks, sums them four at a
+//     time in one pass over the pixels and judges them in order; rows that miss the pixels at the range's ends by
+//     too much are skipped (misses). Balanced's least squares then run on those blocks packed into the lanes, as
+//     Fast's do (one block's least squares are a chain of dependent steps). From High on, a block runs every stage in
+//     one go instead, its least squares too (the indices with the 16 pixels in vector lanes), as its stages read
+//     nearby rows of the span tables, which then stay in the cache. The least-squares and hill climb candidates of
+//     one block are evaluated together, one per lane, then judged in order. The AVX-512 kernels run the AVX2 kernel's
+//     per-block search: its rows and candidate sets are short, and a 512-bit vector only half used costs as much as
+//     a full one.
+//   - The store: the winner's indices, one block per lane again (BC5: both channels' blocks together).
+// BC2's explicit alpha has a kernel here too (encode_bc2_alpha_blocks_on), one block at a time on 128-bit vectors.
 // A block's state between passes is its State entry. A lane does exactly what a block-at-a-time encoder does for its
 // block, in the same order, and nothing crosses lanes except loop bounds and early exits, so a block's bytes depend on
 // neither the vector width nor the other blocks.
@@ -131,6 +137,7 @@ namespace slop::detail::bc4 {
             static constexpr bool ymm = std::is_base_of_v<xsimd::avx2, Arch>;
             static constexpr bool xmm = std::is_base_of_v<xsimd::sse2, Arch>;
             static constexpr bool vnni = std::is_base_of_v<xsimd::avx512vnni<xsimd::avx512bw>, Arch>;
+            static constexpr bool vnni256 = std::is_base_of_v<xsimd::avxvnni, Arch>;  // AVX-VNNI (VEX), on AVX2
 #if defined(__aarch64__) || defined(_M_ARM64)
             static constexpr bool neon64 = std::is_base_of_v<xsimd::neon64, Arch>;
 #else
@@ -163,16 +170,358 @@ namespace slop::detail::bc4 {
                     return ((a << 16) >> 16) * ((b << 16) >> 16) + (a >> 16) * (b >> 16);
                 }
             }
-            // acc + madd16(a, b): one vpdpwssd with AVX-512 VNNI.
+            // acc + madd16(a, b): one vpdpwssd with AVX-512 VNNI or AVX-VNNI.
             [[nodiscard]] static auto madd16_add(const I& acc, const I& a, const I& b) -> I {
                 if constexpr(vnni) {
 #if XSIMD_WITH_AVX512VNNI_AVX512BW
                     return I(_mm512_dpwssd_epi32(acc, a, b));
 #endif
+                } else if constexpr(vnni256) {
+#if XSIMD_WITH_AVXVNNI
+                    return I(_mm256_dpwssd_avx_epi32(acc, a, b));
+#endif
                 } else {
                     return acc + madd16(a, b);
                 }
             }
+
+            // ---- Bytes, 4 per i32 lane ----
+            // The byte judge runs where it takes fewer instructions than the 16-bit one: x86 (|x - p| in 3 byte
+            // operations, the squares by pmaddubsw or vpdpbusd) and NEON (vabd).
+            static constexpr bool bytes = zmm || ymm || xmm || neon64;
+            using B8 = xsimd::batch<u8, Arch>;
+            [[nodiscard]] static auto u8s(const I& v) -> B8 { return xsimd::bitwise_cast<u8>(v); }
+            [[nodiscard]] static auto i32s(const B8& v) -> I { return xsimd::bitwise_cast<i32>(v); }
+            // |a - b| per byte.
+            [[nodiscard]] static auto absdiff8(const B8& a, const B8& b) -> B8 {
+#if defined(__aarch64__) || defined(_M_ARM64)
+                if constexpr(neon64) { return B8(vabdq_u8(a, b)); }
+#endif
+                return xsimd::ssub(a, b) | xsimd::ssub(b, a);
+            }
+            // The low byte of each lane (a value of at most 255) in all 4 bytes: pshufb on x86.
+            [[nodiscard]] static auto spread8(const I& v) -> B8 {
+                if constexpr(zmm) {
+#if XSIMD_WITH_AVX512BW
+                    return B8(_mm512_shuffle_epi8(v, _mm512_broadcast_i32x4(_mm_setr_epi32(0, 0x04040404, 0x08080808, 0x0C0C0C0C))));
+#endif
+                } else if constexpr(ymm) {
+#if XSIMD_WITH_AVX2
+                    return B8(_mm256_shuffle_epi8(v, _mm256_setr_epi32(0, 0x04040404, 0x08080808, 0x0C0C0C0C, 0, 0x04040404, 0x08080808, 0x0C0C0C0C)));
+#endif
+                } else if constexpr(xmm) {
+#if XSIMD_WITH_SSSE3
+                    return B8(_mm_shuffle_epi8(v, _mm_setr_epi32(0, 0x04040404, 0x08080808, 0x0C0C0C0C)));
+#endif
+                } else {
+                    return u8s(v * I(0x01010101));
+                }
+            }
+            // Whether every byte is below 128 (the squares by pmaddubsw / vpdpbusd need it; NEON's and the plain
+            // squares are exact for every byte).
+            [[nodiscard]] static auto all_below_128([[maybe_unused]] const B8& v) -> bool {
+                if constexpr(zmm) {
+#if XSIMD_WITH_AVX512BW
+                    return _mm512_movepi8_mask(v) == 0;
+#endif
+                } else if constexpr(ymm) {
+#if XSIMD_WITH_AVX2
+                    return _mm256_movemask_epi8(v) == 0;
+#endif
+                } else if constexpr(xmm) {
+#if XSIMD_WITH_SSE2
+                    return _mm_movemask_epi8(v) == 0;
+#endif
+                } else {
+                    return true;
+                }
+            }
+            // acc + the sum of the squares of each lane's 4 bytes (x86: every byte below 128).
+            [[nodiscard]] static auto square8_add(const I& acc, const B8& m) -> I {
+                if constexpr(vnni) {
+#if XSIMD_WITH_AVX512VNNI_AVX512BW
+                    return I(_mm512_dpbusd_epi32(acc, m, m));
+#endif
+                } else if constexpr(vnni256) {
+#if XSIMD_WITH_AVXVNNI
+                    return I(_mm256_dpbusd_avx_epi32(acc, m, m));
+#endif
+                } else if constexpr(zmm) {
+#if XSIMD_WITH_AVX512BW
+                    return acc + I(_mm512_madd_epi16(_mm512_maddubs_epi16(m, m), _mm512_set1_epi16(1)));
+#endif
+                } else if constexpr(ymm) {
+#if XSIMD_WITH_AVX2
+                    return acc + I(_mm256_madd_epi16(_mm256_maddubs_epi16(m, m), _mm256_set1_epi16(1)));
+#endif
+                } else if constexpr(xmm) {
+#if XSIMD_WITH_SSSE3
+                    return acc + I(_mm_madd_epi16(_mm_maddubs_epi16(m, m), _mm_set1_epi16(1)));
+#endif
+                } else {
+#if defined(__aarch64__) || defined(_M_ARM64)
+                    if constexpr(neon64) {
+                        const uint8x16_t b = m;
+                        const uint32x4_t lo = vpaddlq_u16(vmull_u8(vget_low_u8(b), vget_low_u8(b)));
+                        const uint32x4_t hi = vpaddlq_u16(vmull_high_u8(b, b));
+                        return acc + I(vreinterpretq_s32_u32(vpaddq_u32(lo, hi)));
+                    }
+#endif
+                    const I v = i32s(m);
+                    I sum = acc;
+                    for(i32 k = 0; k < 4; ++k) {
+                        const I b = (v >> (8 * k)) & I(0xFF);
+                        sum = sum + b * b;
+                    }
+                    return sum;
+                }
+            }
+        };
+
+        // ---- BC2's alpha ------------------------------------------------------------------------------------------
+        // A pixel's 4-bit alpha: the nearest multiple of 17 to its alpha a, (a + 8) / 17 (ties cannot occur, 17 is
+        // odd), as in encode_bc2_alpha. The kernels divide by a multiply and a shift, (a + 8) 241 >> 12, the same for
+        // every alpha byte.
+        [[nodiscard]] constexpr auto bc2_alpha_of(u32 a) -> u32 { return (a + 8) / 17; }
+        constexpr u16 bc2_scale = 241;
+        static_assert([] {
+            for(u32 a = 0; a < 256; ++a) {
+                if((((a + 8) * bc2_scale) >> 12) != bc2_alpha_of(a) || (a + 8) * bc2_scale > 0xFFFF) { return false; }
+            }
+            return true;
+        }());
+
+        // ---- 16 bytes (xsimd's u8 batches are wider than that on AVX2 and AVX-512) --------------------------------
+        // A 128-bit register of 16 u8 lanes on x86-64 (SSE4.1 and up, any kernel there) and NEON, plain bytes
+        // otherwise. The intrinsics are compiled with the file's own instruction set (VEX or EVEX encoded from AVX2
+        // on), and they are no functions of a shared type.
+        template<class Arch>
+        struct Bytes {
+#if XSIMD_WITH_SSE4_1
+            using V = __m128i;
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto load(const u8* p) -> V { return _mm_loadu_si128(reinterpret_cast<const __m128i*>(p)); }
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto splat(u32 x) -> V { return _mm_set1_epi8(static_cast<char>(x)); }
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto adds(V a, V b) -> V { return _mm_adds_epu8(a, b); }
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto subs(V a, V b) -> V { return _mm_subs_epu8(a, b); }
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto min(V a, V b) -> V { return _mm_min_epu8(a, b); }
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto either(V a, V b) -> V { return _mm_or_si128(a, b); }
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto any(V a) -> bool { return _mm_testz_si128(a, a) == 0; }
+            // The least lane and the first lane holding it (phminposuw on the lanes' pairwise minima for the value).
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto first_least(V a, u32& least) -> u32 {
+                least = least_of(a);
+                return lowest_bit(static_cast<u64>(static_cast<u32>(_mm_movemask_epi8(_mm_cmpeq_epi8(a, splat(least))))));
+            }
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto least_of(V a) -> u32 {
+                const __m128i pairs = _mm_min_epu16(_mm_cvtepu8_epi16(a), _mm_unpackhi_epi8(a, _mm_setzero_si128()));
+                return static_cast<u32>(_mm_cvtsi128_si32(_mm_minpos_epu16(pairs))) & 0xFFu;
+            }
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto most_of(V a) -> u32 { return 255 - least_of(_mm_xor_si128(a, _mm_set1_epi8(-1))); }
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto equal(V a, V b) -> V { return _mm_cmpeq_epi8(a, b); }
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto but(V a, V m) -> V { return _mm_andnot_si128(m, a); }  // a & ~m
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto all(V m) -> bool { return _mm_movemask_epi8(m) == 0xFFFF; }
+            // The lanes set in a mask (0 or 0xFF per lane).
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto count(V m) -> u32 {
+                const __m128i sums = _mm_sad_epu8(_mm_and_si128(m, _mm_set1_epi8(1)), _mm_setzero_si128());
+                return static_cast<u32>(_mm_cvtsi128_si32(sums) + _mm_extract_epi16(sums, 4));
+            }
+            SLOP_KERNEL_FORCE_INLINE static void store(V a, u8* p) { _mm_storeu_si128(reinterpret_cast<__m128i*>(p), a); }
+            // BC2's alpha block of 16 alpha bytes (bc2_alpha_of): (a + 8) 241 >> 12 as (a + 8) (241 << 4) >> 16
+            // (pmulhuw), the nibble pairs by pmaddubsw with (1, 16), packed to bytes.
+            SLOP_KERNEL_FORCE_INLINE static void bc2_alpha(V a, u8* out8) {
+                const __m128i eight = _mm_set1_epi16(8);
+                const __m128i scale = _mm_set1_epi16(static_cast<short>(bc2_scale << 4));
+                const __m128i q0 = _mm_mulhi_epu16(_mm_add_epi16(_mm_cvtepu8_epi16(a), eight), scale);
+                const __m128i q1 = _mm_mulhi_epu16(_mm_add_epi16(_mm_unpackhi_epi8(a, _mm_setzero_si128()), eight), scale);
+                const __m128i pairs = _mm_maddubs_epi16(_mm_packus_epi16(q0, q1), _mm_set1_epi16(0x1001));
+                _mm_storel_epi64(reinterpret_cast<__m128i*>(out8), _mm_packus_epi16(pairs, pairs));
+            }
+            // The values of channel `channel` of a block's 16 RGBA8 words (value_of): the byte of each word, by pshufb.
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto channel_of(const u32* pixel16, u32 channel, bool snorm) -> V {
+                // Bytes channel, channel + 4, ... of 4 words to the lowest 4 bytes (the other indices have the top bit).
+                const __m128i pick = _mm_add_epi8(_mm_setr_epi8(0, 4, 8, 12, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128), splat(channel));
+                const auto* p = reinterpret_cast<const __m128i*>(pixel16);
+                const __m128i a = _mm_shuffle_epi8(_mm_loadu_si128(p), pick);
+                const __m128i b = _mm_shuffle_epi8(_mm_loadu_si128(p + 1), pick);
+                const __m128i c = _mm_shuffle_epi8(_mm_loadu_si128(p + 2), pick);
+                const __m128i d = _mm_shuffle_epi8(_mm_loadu_si128(p + 3), pick);
+                V v = _mm_unpacklo_epi64(_mm_unpacklo_epi32(a, b), _mm_unpacklo_epi32(c, d));
+                if(snorm) { v = _mm_sub_epi8(_mm_max_epu8(_mm_xor_si128(v, splat(0x80)), splat(1)), splat(1)); }
+                return v;
+            }
+            // a_i^2 as 16 u16, and the 8 SWAR pairs a_n | a_{n + 8} << 16.
+            SLOP_KERNEL_FORCE_INLINE static void squares(V a, u16* out) {
+                const __m128i lo = _mm_cvtepu8_epi16(a);
+                const __m128i hi = _mm_unpackhi_epi8(a, _mm_setzero_si128());
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(out), _mm_mullo_epi16(lo, lo));
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(out + 8), _mm_mullo_epi16(hi, hi));
+            }
+            SLOP_KERNEL_FORCE_INLINE static void pairs(V a, u32* out) {
+                const __m128i lo = _mm_cvtepu8_epi16(a);
+                const __m128i hi = _mm_unpackhi_epi8(a, _mm_setzero_si128());
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(out), _mm_unpacklo_epi16(lo, hi));
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(out + 4), _mm_unpackhi_epi16(lo, hi));
+            }
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto sum_squares(V a) -> u32 {
+                const __m128i lo = _mm_cvtepu8_epi16(a);
+                const __m128i hi = _mm_unpackhi_epi8(a, _mm_setzero_si128());
+                __m128i s = _mm_add_epi32(_mm_madd_epi16(lo, lo), _mm_madd_epi16(hi, hi));
+                s = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0x4E));
+                s = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0xB1));
+                return static_cast<u32>(_mm_cvtsi128_si32(s));
+            }
+            // 255 - a_i, widened.
+            SLOP_KERNEL_FORCE_INLINE static void offsets(V a, std::ptrdiff_t* out) {
+                static_assert(sizeof(std::ptrdiff_t) == 8);
+                const __m128i n = _mm_xor_si128(a, _mm_set1_epi8(-1));
+    #if XSIMD_WITH_AVX2
+                auto* o = reinterpret_cast<__m256i*>(out);
+                _mm256_storeu_si256(o, _mm256_cvtepu8_epi64(n));
+                _mm256_storeu_si256(o + 1, _mm256_cvtepu8_epi64(_mm_srli_si128(n, 4)));
+                _mm256_storeu_si256(o + 2, _mm256_cvtepu8_epi64(_mm_srli_si128(n, 8)));
+                _mm256_storeu_si256(o + 3, _mm256_cvtepu8_epi64(_mm_srli_si128(n, 12)));
+    #else
+                auto* o = reinterpret_cast<__m128i*>(out);
+                _mm_storeu_si128(o, _mm_cvtepu8_epi64(n));
+                _mm_storeu_si128(o + 1, _mm_cvtepu8_epi64(_mm_srli_si128(n, 2)));
+                _mm_storeu_si128(o + 2, _mm_cvtepu8_epi64(_mm_srli_si128(n, 4)));
+                _mm_storeu_si128(o + 3, _mm_cvtepu8_epi64(_mm_srli_si128(n, 6)));
+                _mm_storeu_si128(o + 4, _mm_cvtepu8_epi64(_mm_srli_si128(n, 8)));
+                _mm_storeu_si128(o + 5, _mm_cvtepu8_epi64(_mm_srli_si128(n, 10)));
+                _mm_storeu_si128(o + 6, _mm_cvtepu8_epi64(_mm_srli_si128(n, 12)));
+                _mm_storeu_si128(o + 7, _mm_cvtepu8_epi64(_mm_srli_si128(n, 14)));
+    #endif
+            }
+#elif defined(__aarch64__) || defined(_M_ARM64)
+            using V = uint8x16_t;
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto load(const u8* p) -> V { return vld1q_u8(p); }
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto splat(u32 x) -> V { return vdupq_n_u8(static_cast<u8>(x)); }
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto adds(V a, V b) -> V { return vqaddq_u8(a, b); }
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto subs(V a, V b) -> V { return vqsubq_u8(a, b); }
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto min(V a, V b) -> V { return vminq_u8(a, b); }
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto either(V a, V b) -> V { return vorrq_u8(a, b); }
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto any(V a) -> bool { return vmaxvq_u8(a) != 0; }
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto first_least(V a, u32& least) -> u32 {
+                least = vminvq_u8(a);
+                // 4 bits per lane (the usual narrowing shift), so the first lane is the lowest set bit / 4.
+                const uint8x8_t bits = vshrn_n_u16(vreinterpretq_u16_u8(vceqq_u8(a, splat(least))), 4);
+                return lowest_bit(vget_lane_u64(vreinterpret_u64_u8(bits), 0)) / 4;
+            }
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto least_of(V a) -> u32 { return vminvq_u8(a); }
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto most_of(V a) -> u32 { return vmaxvq_u8(a); }
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto equal(V a, V b) -> V { return vceqq_u8(a, b); }
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto but(V a, V m) -> V { return vbicq_u8(a, m); }
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto all(V m) -> bool { return vminvq_u8(m) == 0xFF; }
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto count(V m) -> u32 { return vaddvq_u8(vandq_u8(m, vdupq_n_u8(1))); }
+            SLOP_KERNEL_FORCE_INLINE static void store(V a, u8* p) { vst1q_u8(p, a); }
+            // BC2's alpha block of 16 alpha bytes (bc2_alpha_of): (a + 8) 241 >> 12, then each odd pixel's nibble
+            // shifted in above the even one's.
+            SLOP_KERNEL_FORCE_INLINE static void bc2_alpha(V a, u8* out8) {
+                const uint16x8_t lo = vshrq_n_u16(vmulq_n_u16(vaddl_u8(vget_low_u8(a), vdup_n_u8(8)), bc2_scale), 12);
+                const uint16x8_t hi = vshrq_n_u16(vmulq_n_u16(vaddl_high_u8(a, vdupq_n_u8(8)), bc2_scale), 12);
+                vst1_u8(out8, vmovn_u16(vsliq_n_u16(vuzp1q_u16(lo, hi), vuzp2q_u16(lo, hi), 4)));
+            }
+            // vld4q_u8 splits the 16 words into their 4 bytes.
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto channel_of(const u32* pixel16, u32 channel, bool snorm) -> V {
+                const uint8x16x4_t q = vld4q_u8(reinterpret_cast<const u8*>(pixel16));
+                V v = channel == 0 ? q.val[0] : (channel == 1 ? q.val[1] : (channel == 2 ? q.val[2] : q.val[3]));
+                if(snorm) { v = vsubq_u8(vmaxq_u8(veorq_u8(v, splat(0x80)), splat(1)), splat(1)); }
+                return v;
+            }
+            SLOP_KERNEL_FORCE_INLINE static void squares(V a, u16* out) {
+                vst1q_u16(out, vmull_u8(vget_low_u8(a), vget_low_u8(a)));
+                vst1q_u16(out + 8, vmull_high_u8(a, a));
+            }
+            SLOP_KERNEL_FORCE_INLINE static void pairs(V a, u32* out) {
+                const uint16x8_t lo = vmovl_u8(vget_low_u8(a));
+                const uint16x8_t hi = vmovl_high_u8(a);
+                vst1q_u32(out, vreinterpretq_u32_u16(vzip1q_u16(lo, hi)));
+                vst1q_u32(out + 4, vreinterpretq_u32_u16(vzip2q_u16(lo, hi)));
+            }
+            [[nodiscard]] SLOP_KERNEL_FORCE_INLINE static auto sum_squares(V a) -> u32 {
+                return vaddvq_u32(vaddq_u32(vpaddlq_u16(vmull_u8(vget_low_u8(a), vget_low_u8(a))), vpaddlq_u16(vmull_high_u8(a, a))));
+            }
+            SLOP_KERNEL_FORCE_INLINE static void offsets(V a, std::ptrdiff_t* out) {
+                alignas(16) u8 b[16];
+                vst1q_u8(b, a);
+                for(u32 i = 0; i < 16; ++i) { out[i] = 255 - static_cast<std::ptrdiff_t>(b[i]); }
+            }
+#else
+            struct V {
+                u8 b[16];
+            };
+            [[nodiscard]] static auto load(const u8* p) -> V {
+                V v;
+                std::memcpy(v.b, p, 16);
+                return v;
+            }
+            [[nodiscard]] static auto splat(u32 x) -> V {
+                V v;
+                std::memset(v.b, static_cast<int>(x), 16);
+                return v;
+            }
+            template<class Op>
+            [[nodiscard]] static auto each(const V& a, const V& b, Op op) -> V {
+                V v;
+                for(u32 l = 0; l < 16; ++l) { v.b[l] = static_cast<u8>(op(u32{a.b[l]}, u32{b.b[l]})); }
+                return v;
+            }
+            [[nodiscard]] static auto adds(const V& a, const V& b) -> V { return each(a, b, [](u32 x, u32 y) { return min_of(x + y, 255); }); }
+            [[nodiscard]] static auto subs(const V& a, const V& b) -> V { return each(a, b, [](u32 x, u32 y) { return x > y ? x - y : 0; }); }
+            [[nodiscard]] static auto min(const V& a, const V& b) -> V { return each(a, b, [](u32 x, u32 y) { return min_of(x, y); }); }
+            [[nodiscard]] static auto either(const V& a, const V& b) -> V { return each(a, b, [](u32 x, u32 y) { return x | y; }); }
+            [[nodiscard]] static auto any(const V& a) -> bool {
+                u32 m = 0;
+                for(u32 l = 0; l < 16; ++l) { m |= a.b[l]; }
+                return m != 0;
+            }
+            [[nodiscard]] static auto first_least(const V& a, u32& least) -> u32 {
+                u32 at = 0;
+                for(u32 l = 1; l < 16; ++l) { at = a.b[l] < a.b[at] ? l : at; }
+                least = a.b[at];
+                return at;
+            }
+            [[nodiscard]] static auto least_of(const V& a) -> u32 {
+                u32 m = 255;
+                for(u32 l = 0; l < 16; ++l) { m = min_of(m, a.b[l]); }
+                return m;
+            }
+            [[nodiscard]] static auto most_of(const V& a) -> u32 {
+                u32 m = 0;
+                for(u32 l = 0; l < 16; ++l) { m = max_of(m, a.b[l]); }
+                return m;
+            }
+            [[nodiscard]] static auto equal(const V& a, const V& b) -> V { return each(a, b, [](u32 x, u32 y) { return x == y ? 255u : 0u; }); }
+            [[nodiscard]] static auto but(const V& a, const V& m) -> V { return each(a, m, [](u32 x, u32 y) { return x & ~y; }); }
+            [[nodiscard]] static auto all(const V& m) -> bool { return least_of(m) == 255; }
+            [[nodiscard]] static auto count(const V& m) -> u32 {
+                u32 n = 0;
+                for(u32 l = 0; l < 16; ++l) { n += m.b[l] != 0 ? 1u : 0u; }
+                return n;
+            }
+            static void store(const V& a, u8* p) { std::memcpy(p, a.b, 16); }
+            static void bc2_alpha(const V& a, u8* out8) {
+                for(u32 k = 0; k < 8; ++k) { out8[k] = static_cast<u8>(bc2_alpha_of(a.b[2 * k]) | (bc2_alpha_of(a.b[2 * k + 1]) << 4)); }
+            }
+            [[nodiscard]] static auto channel_of(const u32* pixel16, u32 channel, bool snorm) -> V {
+                V v;
+                for(u32 i = 0; i < 16; ++i) { v.b[i] = value_of(pixel16[i], 8 * channel, snorm); }
+                return v;
+            }
+            static void squares(const V& a, u16* out) {
+                for(u32 i = 0; i < 16; ++i) { out[i] = static_cast<u16>(u32{a.b[i]} * a.b[i]); }
+            }
+            static void pairs(const V& a, u32* out) {
+                for(u32 n = 0; n < 8; ++n) { out[n] = u32{a.b[n]} | (u32{a.b[n + 8]} << 16); }
+            }
+            [[nodiscard]] static auto sum_squares(const V& a) -> u32 {
+                u32 s = 0;
+                for(u32 i = 0; i < 16; ++i) { s += u32{a.b[i]} * a.b[i]; }
+                return s;
+            }
+            static void offsets(const V& a, std::ptrdiff_t* out) {
+                for(u32 i = 0; i < 16; ++i) { out[i] = 255 - static_cast<std::ptrdiff_t>(a.b[i]); }
+            }
+#endif
         };
 
         // ---- One endpoint pair per i32 lane -----------------------------------------------------------------------
@@ -224,9 +573,36 @@ namespace slop::detail::bc4 {
                 }
             }
 
-            // Each pixel's squared distance to its nearest palette entry, summed. xp: the pixels as SWAR pairs,
-            // pixel n | pixel n + 8 << 16.
-            [[nodiscard]] static auto error(const I (&xp)[8], const I (&p)[8]) -> I {
+            // The pixels as bytes, 4 per lane: pixel j | j + 4 << 8 | j + 8 << 16 | j + 12 << 24, from the SWAR pairs.
+            static void quads(const I (&xp)[8], I (&xq)[4]) {
+                for(u32 j = 0; j < 4; ++j) { xq[j] = xp[j] | (xp[j + 4] << 8); }
+            }
+
+            // Each pixel's squared distance to its nearest palette entry, summed (the same sum as error16): on bytes,
+            // 4 pixels per lane, where every distance is below 128 (as nearly always); otherwise error16.
+            [[nodiscard]] static auto error(const I (&xp)[8], const I (&xq)[4], const I (&p)[8]) -> I {
+                if constexpr(Simd::bytes) {
+                    using B8 = typename Simd::B8;
+                    B8 pk[8];
+                    for(u32 k = 0; k < 8; ++k) { pk[k] = Simd::spread8(p[k]); }
+                    B8 m[4];
+                    for(u32 j = 0; j < 4; ++j) {
+                        const B8 x = Simd::u8s(xq[j]);
+                        m[j] = Simd::absdiff8(x, pk[0]);
+                        for(u32 k = 1; k < 8; ++k) { m[j] = xsimd::min(m[j], Simd::absdiff8(x, pk[k])); }
+                    }
+                    if(Simd::all_below_128((m[0] | m[1]) | (m[2] | m[3]))) {
+                        // Two sums, for a shorter chain of dependent multiply-adds.
+                        const I a = Simd::square8_add(Simd::square8_add(I(0), m[0]), m[2]);
+                        const I b = Simd::square8_add(Simd::square8_add(I(0), m[1]), m[3]);
+                        return a + b;
+                    }
+                }
+                return error16(xp, p);
+            }
+
+            // The same on SWAR pairs (xp: pixel n | pixel n + 8 << 16), 16-bit distances.
+            [[nodiscard]] static auto error16(const I (&xp)[8], const I (&p)[8]) -> I {
                 H pk[8];
                 for(u32 k = 0; k < 8; ++k) { pk[k] = h(p[k] | (p[k] << 16)); }
                 I sum{0};
@@ -254,15 +630,15 @@ namespace slop::detail::bc4 {
 
             // Lane b holds block first + b of pixels (pixels[16 (first + b) ..]), for b < lanes. The other lanes repeat
             // the last block and are dead.
-            ChannelKernel(const u32* pixels, u32 first, u32 lanes, u32 channel, const ChannelParams& params)
+            ChannelKernel(const u32* pixels, u32 first, u32 lanes, u32 channel, const ChannelParams& params, bool full = true)
                 : first_{first}, lanes_{lanes}, max_value_{static_cast<i32>(params.max_value)}, offset_{params.snorm ? 127 : 0} {
-                load(pixels, channel, params);
+                load(pixels, channel, params, full);
             }
 
             // Lane b holds block ids[b] of pixels, for b < lanes (ids must outlive the kernel).
-            ChannelKernel(const u32* pixels, const u32* ids, u32 lanes, u32 channel, const ChannelParams& params)
+            ChannelKernel(const u32* pixels, const u32* ids, u32 lanes, u32 channel, const ChannelParams& params, bool full = true)
                 : ids_{ids}, lanes_{lanes}, max_value_{static_cast<i32>(params.max_value)}, offset_{params.snorm ? 127 : 0} {
-                load(pixels, channel, params);
+                load(pixels, channel, params, full);
             }
 
             // Realtime and Fast.
@@ -345,6 +721,68 @@ namespace slop::detail::bc4 {
             // complement), then the 16 indices of 3 bits, least significant first.
             void store(u8* out, std::size_t stride) const {
                 SLOP_PROFILE(stage_store);
+                I w0;
+                I w1;
+                words(w0, w1);
+                const auto at = [&](u32 b) { return out + static_cast<std::size_t>(ids_ == nullptr ? first_ + b : ids_[b]) * stride; };
+                if constexpr(std::endian::native == std::endian::little) {
+                    // Block b's 8 bytes are words 2 b and 2 b + 1: whole vectors when the blocks are consecutive.
+                    alignas(64) i32 words[2 * W];
+                    xsimd::zip_lo(w0, w1).store_aligned(words);
+                    xsimd::zip_hi(w0, w1).store_aligned(words + W);
+                    if(ids_ == nullptr && stride == 8 && lanes_ == W) {
+                        std::memcpy(at(0), words, 8 * W);
+                        return;
+                    }
+                    for(u32 b = 0; b < lanes_; ++b) { std::memcpy(at(b), words + 2 * b, 8); }
+                } else {
+                    alignas(64) u32 words[2][W];
+                    xsimd::bitwise_cast<u32>(w0).store_aligned(words[0]);
+                    xsimd::bitwise_cast<u32>(w1).store_aligned(words[1]);
+                    for(u32 b = 0; b < lanes_; ++b) {
+                        u8* o = at(b);
+                        for(u32 w = 0; w < 2; ++w) {
+                            for(u32 k = 0; k < 4; ++k) { o[4 * w + k] = static_cast<u8>(words[w][b] >> (8 * k)); }
+                        }
+                    }
+                }
+            }
+
+            // BC5: the blocks of a (channel R) and b (channel G, the same lanes' blocks of the same pixels) together,
+            // a's 8 bytes then b's at out + block * stride: whole vectors when the blocks are consecutive.
+            static void store_pair(const ChannelKernel& a, const ChannelKernel& b, u8* out, std::size_t stride) {
+                if constexpr(std::endian::native == std::endian::little) {
+                    SLOP_PROFILE(stage_store);
+                    using Q = xsimd::batch<u64, Arch>;
+                    I w[2][2];
+                    a.words(w[0][0], w[0][1]);
+                    b.words(w[1][0], w[1][1]);
+                    // Each kernel's block k as u64 k of lo (k < W / 2) or hi, then a's and b's of each block side by side.
+                    Q lo[2];
+                    Q hi[2];
+                    for(u32 c = 0; c < 2; ++c) {
+                        lo[c] = xsimd::bitwise_cast<u64>(xsimd::zip_lo(w[c][0], w[c][1]));
+                        hi[c] = xsimd::bitwise_cast<u64>(xsimd::zip_hi(w[c][0], w[c][1]));
+                    }
+                    alignas(64) u64 blocks[2 * W];
+                    xsimd::zip_lo(lo[0], lo[1]).store_aligned(blocks);
+                    xsimd::zip_hi(lo[0], lo[1]).store_aligned(blocks + W / 2);
+                    xsimd::zip_lo(hi[0], hi[1]).store_aligned(blocks + W);
+                    xsimd::zip_hi(hi[0], hi[1]).store_aligned(blocks + 3 * W / 2);
+                    if(a.ids_ == nullptr && stride == 16 && a.lanes_ == W) {
+                        std::memcpy(out + static_cast<std::size_t>(a.first_) * 16, blocks, 16 * W);
+                        return;
+                    }
+                    for(u32 k = 0; k < a.lanes_; ++k) { std::memcpy(out + static_cast<std::size_t>(a.ids_ == nullptr ? a.first_ + k : a.ids_[k]) * stride, blocks + 2 * k, 16); }
+                } else {
+                    a.store(out, stride);
+                    b.store(out + 8, stride);
+                }
+            }
+
+        private:
+            // The live lanes' blocks: bytes 0..3 in w0, 4..7 in w1 (little-endian).
+            SLOP_KERNEL_FORCE_INLINE void words(I& w0, I& w1) const {
                 I p[8];
                 palette(best_.e0, best_.e1, p);
                 I low{0};
@@ -352,76 +790,160 @@ namespace slop::detail::bc4 {
                 fit(p, nullptr, &low, &high);
                 const I e0 = (best_.e0 - I(offset_)) & I(0xFF);
                 const I e1 = (best_.e1 - I(offset_)) & I(0xFF);
-                alignas(64) u32 words[2][W];
-                xsimd::bitwise_cast<u32>(e0 | (e1 << 8) | ((low & I(0xFFFF)) << 16)).store_aligned(words[0]);
-                xsimd::bitwise_cast<u32>(((low >> 16) & I(0xFF)) | (high << 8)).store_aligned(words[1]);
-                const auto write = [&](u32 b, u8* o) {
-                    if constexpr(std::endian::native == std::endian::little) {
-                        std::memcpy(o, &words[0][b], 4);
-                        std::memcpy(o + 4, &words[1][b], 4);
-                    } else {
-                        for(u32 w = 0; w < 2; ++w) {
-                            for(u32 k = 0; k < 4; ++k) { o[4 * w + k] = static_cast<u8>(words[w][b] >> (8 * k)); }
-                        }
-                    }
-                };
-                if(ids_ == nullptr) {
-                    for(u32 b = 0; b < lanes_; ++b) { write(b, out + static_cast<std::size_t>(first_ + b) * stride); }
-                } else {
-                    for(u32 b = 0; b < lanes_; ++b) { write(b, out + static_cast<std::size_t>(ids_[b]) * stride); }
-                }
+                w0 = e0 | (e1 << 8) | ((low & I(0xFFFF)) << 16);
+                w1 = ((low >> 16) & I(0xFF)) | (high << 8);
             }
 
-        private:
-            SLOP_KERNEL_FORCE_INLINE void load(const u32* pixels, u32 channel, const ChannelParams& params) {
+            // Loads the lanes' blocks. full: also their ranges (Realtime and Fast need them, the later passes only the
+            // pixels).
+            SLOP_KERNEL_FORCE_INLINE void load(const u32* pixels, u32 channel, const ChannelParams& params, bool full) {
                 SLOP_PROFILE(stage_load);
-                // A block's 16 pixels are contiguous: W rows of W pixels, transposed to one pixel of every lane per
-                // vector, for each W pixels.
-                const auto* source = reinterpret_cast<const i32*>(pixels);
-                const i32* block[W];
+                const u32* block[W];
                 if(ids_ == nullptr) {
-                    for(u32 b = 0; b < W; ++b) { block[b] = source + static_cast<std::size_t>(first_ + (b < lanes_ ? b : lanes_ - 1)) * 16; }
+                    for(u32 b = 0; b < W; ++b) { block[b] = pixels + static_cast<std::size_t>(first_ + (b < lanes_ ? b : lanes_ - 1)) * 16; }
                 } else {
-                    for(u32 b = 0; b < W; ++b) { block[b] = source + static_cast<std::size_t>(ids_[b < lanes_ ? b : lanes_ - 1]) * 16; }
+                    for(u32 b = 0; b < W; ++b) { block[b] = pixels + static_cast<std::size_t>(ids_[b < lanes_ ? b : lanes_ - 1]) * 16; }
                 }
-                I x[16];
-                for(u32 t = 0; t < 16 / W; ++t) {
-                    I rows[W];
-                    for(u32 b = 0; b < W; ++b) { rows[b] = I::load_unaligned(block[b] + t * W); }
-                    xsimd::transpose(rows, rows + W);
-                    for(u32 k = 0; k < W; ++k) { x[t * W + k] = rows[k]; }
+                pairs_of(block, channel);
+                using U16 = xsimd::batch<u16, Arch>;
+                const auto u16s = [](const I& v) { return xsimd::bitwise_cast<u16>(v); };
+                const auto i32s = [](const U16& v) { return xsimd::bitwise_cast<i32>(v); };
+                if(params.snorm) {
+                    for(u32 n = 0; n < 8; ++n) { xp_[n] = i32s(xsimd::max(u16s(xp_[n]) ^ U16(0x80), U16(1)) - U16(1)); }
                 }
-                const auto shift = static_cast<i32>(8 * channel);
-                for(u32 i = 0; i < 16; ++i) {
-                    x[i] = (x[i] >> shift) & I(0xFF);
-                    if(params.snorm) { x[i] = xsimd::max(x[i] ^ I(0x80), I(1)) - I(1); }
+                Lanes::quads(xp_, xq_);
+                if(!full) { return; }
+                // The range on the 16-bit halves (8 pixels each), then of the two halves.
+                U16 l = u16s(xp_[0]);
+                U16 h = l;
+                for(u32 n = 1; n < 8; ++n) {
+                    l = xsimd::min(l, u16s(xp_[n]));
+                    h = xsimd::max(h, u16s(xp_[n]));
                 }
-                for(u32 i = 0; i < 8; ++i) { xp_[i] = x[i] | (x[i + 8] << 16); }
-                I l = x[0];
-                I h = x[0];
-                for(u32 i = 1; i < 16; ++i) {
-                    l = xsimd::min(l, x[i]);
-                    h = xsimd::max(h, x[i]);
-                }
-                lo_ = l;
-                hi_ = h;
+                const auto fold_min = [&](const U16& v) { return xsimd::min(i32s(v) & I(0xFFFF), (i32s(v) >> 16) & I(0xFFFF)); };
+                const auto fold_max = [&](const U16& v) { return xsimd::max(i32s(v) & I(0xFFFF), (i32s(v) >> 16) & I(0xFFFF)); };
+                lo_ = fold_min(l);
+                hi_ = fold_max(h);
                 // The inner range leaves out 0 (from the minimum) and max_value (from the maximum) only: with any other
                 // value present they cannot change the other end, and without one the range comes out empty
                 // (inner_lo > inner_hi) all the same.
-                const MI extreme = (l == I(0)) | (h == I(max_value_));
-                inner_lo_ = l;
-                inner_hi_ = h;
+                const MI extreme = (lo_ == I(0)) | (hi_ == I(max_value_));
+                inner_lo_ = lo_;
+                inner_hi_ = hi_;
                 if(xsimd::any(extreme)) {
-                    I il{255};
-                    I ih{0};
-                    for(u32 i = 0; i < 16; ++i) {
-                        il = xsimd::min(il, xsimd::select(x[i] == I(0), I(255), x[i]));
-                        ih = xsimd::max(ih, xsimd::select(x[i] == I(max_value_), I(0), x[i]));
+                    U16 il(0xFFFF);
+                    U16 ih(0);
+                    const U16 top(static_cast<u16>(max_value_));
+                    for(u32 n = 0; n < 8; ++n) {
+                        const U16 x = u16s(xp_[n]);
+                        il = xsimd::min(il, xsimd::select(x == U16(0), U16(0xFFFF), x));
+                        ih = xsimd::max(ih, xsimd::select(x == top, U16(0), x));
                     }
-                    inner_lo_ = xsimd::select(extreme, il, l);
-                    inner_hi_ = xsimd::select(extreme, ih, h);
+                    inner_lo_ = xsimd::select(extreme, xsimd::min(fold_min(il), I(255)), lo_);
+                    inner_hi_ = xsimd::select(extreme, fold_max(ih), hi_);
                 }
                 extreme_ = extreme;
+            }
+
+            // xp_ from the lanes' blocks (channel `channel`, the bytes). On x86, pshufb takes a block's channel bytes
+            // straight to its 8 SWAR words (pixel n's byte to byte 0, pixel n + 8's to byte 2 of word n), and one
+            // transpose of the blocks' words gives one word of every lane per vector.
+            SLOP_KERNEL_FORCE_INLINE void pairs_of(const u32* const (&block)[W], u32 channel) {
+#if XSIMD_WITH_SSSE3
+                if constexpr(Madd<Arch>::xmm) {
+                    const __m128i c = _mm_set1_epi8(static_cast<char>(channel));
+                    // Within each 128-bit lane: byte 4 i + channel to byte 0 (low) or 2 (high) of word i.
+                    const __m128i low = _mm_add_epi8(_mm_setr_epi8(0, -128, -128, -128, 4, -128, -128, -128, 8, -128, -128, -128, 12, -128, -128, -128), c);
+                    const __m128i high = _mm_add_epi8(_mm_setr_epi8(-128, -128, 0, -128, -128, -128, 4, -128, -128, -128, 8, -128, -128, -128, 12, -128), c);
+                    if constexpr(Madd<Arch>::zmm) {
+    #if XSIMD_WITH_AVX512BW
+                        // A block's 4 lanes are pixels 0..3, 4..7, 8..11, 12..15: the first two give the low bytes, the
+                        // last two the high ones, folded together into its 8 words. Two blocks per vector (b and b + 8),
+                        // transposed within each 256-bit half.
+                        const __m512i pick = _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_set_m128i(low, low)), _mm256_set_m128i(high, high), 1);
+                        const auto words = [&](u32 b) {
+                            const __m512i s = _mm512_shuffle_epi8(_mm512_loadu_si512(block[b]), pick);
+                            return _mm256_or_si256(_mm512_castsi512_si256(s), _mm512_extracti64x4_epi64(s, 1));
+                        };
+                        __m512i r[8];
+                        for(u32 b = 0; b < 8; ++b) { r[b] = _mm512_inserti64x4(_mm512_castsi256_si512(words(b)), words(b + 8), 1); }
+                        __m512i t[8];
+                        for(u32 k = 0; k < 4; ++k) {
+                            t[2 * k] = _mm512_unpacklo_epi32(r[2 * k], r[2 * k + 1]);
+                            t[2 * k + 1] = _mm512_unpackhi_epi32(r[2 * k], r[2 * k + 1]);
+                        }
+                        __m512i u[8];
+                        for(u32 k = 0; k < 2; ++k) {
+                            u[4 * k] = _mm512_unpacklo_epi64(t[4 * k], t[4 * k + 2]);
+                            u[4 * k + 1] = _mm512_unpackhi_epi64(t[4 * k], t[4 * k + 2]);
+                            u[4 * k + 2] = _mm512_unpacklo_epi64(t[4 * k + 1], t[4 * k + 3]);
+                            u[4 * k + 3] = _mm512_unpackhi_epi64(t[4 * k + 1], t[4 * k + 3]);
+                        }
+                        // u[j] (rows 0..3) and u[4 + j] (rows 4..7) hold word j (lane 0 of each 256-bit half) and word
+                        // j + 4 (lane 1): pick those lanes of both.
+                        const __m512i first = _mm512_setr_epi64(0, 1, 8, 9, 4, 5, 12, 13);
+                        const __m512i second = _mm512_setr_epi64(2, 3, 10, 11, 6, 7, 14, 15);
+                        for(u32 j = 0; j < 4; ++j) {
+                            xp_[j] = I(_mm512_permutex2var_epi64(u[j], first, u[4 + j]));
+                            xp_[j + 4] = I(_mm512_permutex2var_epi64(u[j], second, u[4 + j]));
+                        }
+    #endif
+                    } else if constexpr(Madd<Arch>::ymm) {
+    #if XSIMD_WITH_AVX2
+                        const __m256i lo = _mm256_set_m128i(low, low);
+                        const __m256i hi = _mm256_set_m128i(high, high);
+                        I rows[W];
+                        for(u32 b = 0; b < W; ++b) {
+                            const auto* p = reinterpret_cast<const __m256i*>(block[b]);
+                            rows[b] = I(_mm256_or_si256(_mm256_shuffle_epi8(_mm256_loadu_si256(p), lo), _mm256_shuffle_epi8(_mm256_loadu_si256(p + 1), hi)));
+                        }
+                        xsimd::transpose(rows, rows + W);
+                        for(u32 n = 0; n < 8; ++n) { xp_[n] = rows[n]; }
+    #endif
+                    } else {
+                        I rows[2][W];
+                        for(u32 b = 0; b < W; ++b) {
+                            const auto* p = reinterpret_cast<const __m128i*>(block[b]);
+                            for(u32 half = 0; half < 2; ++half) {
+                                rows[half][b] = I(_mm_or_si128(_mm_shuffle_epi8(_mm_loadu_si128(p + half), low), _mm_shuffle_epi8(_mm_loadu_si128(p + 2 + half), high)));
+                            }
+                        }
+                        for(u32 half = 0; half < 2; ++half) {
+                            xsimd::transpose(rows[half], rows[half] + W);
+                            for(u32 k = 0; k < W; ++k) { xp_[half * W + k] = rows[half][k]; }
+                        }
+                    }
+                } else
+#endif
+#if defined(__aarch64__) || defined(_M_ARM64)
+                    if constexpr(Madd<Arch>::neon64 && W == 4) {
+                    // vld4q_u8 splits a block into its channels; the channel's 16 bytes widened and zipped into words.
+                    I rows[2][W];
+                    for(u32 b = 0; b < W; ++b) {
+                        const uint8x16_t v = Bytes<Arch>::channel_of(block[b], channel, false);
+                        const uint16x8_t lo = vmovl_u8(vget_low_u8(v));
+                        const uint16x8_t hi = vmovl_high_u8(v);
+                        rows[0][b] = I(vreinterpretq_s32_u16(vzip1q_u16(lo, hi)));
+                        rows[1][b] = I(vreinterpretq_s32_u16(vzip2q_u16(lo, hi)));
+                    }
+                    for(u32 half = 0; half < 2; ++half) {
+                        xsimd::transpose(rows[half], rows[half] + W);
+                        for(u32 k = 0; k < W; ++k) { xp_[half * W + k] = rows[half][k]; }
+                    }
+                } else
+#endif
+                {
+                    // Otherwise W rows of W pixels, transposed to one pixel of every lane per vector, for each W pixels.
+                    I x[16];
+                    for(u32 t = 0; t < 16 / W; ++t) {
+                        I rows[W];
+                        for(u32 b = 0; b < W; ++b) { rows[b] = xsimd::bitwise_cast<i32>(xsimd::batch<u32, Arch>::load_unaligned(block[b] + t * W)); }
+                        xsimd::transpose(rows, rows + W);
+                        for(u32 k = 0; k < W; ++k) { x[t * W + k] = rows[k]; }
+                    }
+                    const auto shift = static_cast<i32>(8 * channel);
+                    for(u32 i = 0; i < 8; ++i) { xp_[i] = ((x[i] >> shift) & I(0xFF)) | (((x[i + 8] >> shift) & I(0xFF)) << 16); }
+                }
             }
 
             struct Pairs {
@@ -438,7 +960,7 @@ namespace slop::detail::bc4 {
             [[nodiscard]] static auto to_i(const F& v) -> I { return xsimd::batch_cast<i32>(v); }  // truncates
 
             void palette(const I& e0, const I& e1, I (&p)[8]) const { Lanes::palette(e0, e1, max_value_, p); }
-            [[nodiscard]] auto error(const I (&p)[8]) const -> I { return Lanes::error(xp_, p); }
+            [[nodiscard]] auto error(const I (&p)[8]) const -> I { return Lanes::error(xp_, xq_, p); }
 
             // The nearest entry of every pixel (ties go to the lowest index) and the error: per entry
             // 8 |x - p| + k = |8 x - 8 p| + k, whose least value over k is the least distance and, among equal ones, the
@@ -593,6 +1115,7 @@ namespace slop::detail::bc4 {
             i32 max_value_;
             i32 offset_;  // SNORM stores e - 127
             I xp_[8];     // pixel n | pixel n + 8 << 16
+            I xq_[4];     // pixel j | j + 4 << 8 | j + 8 << 16 | j + 12 << 24
             I lo_;
             I hi_;
             I inner_lo_;  // range of the values other than 0 and max_value
@@ -623,6 +1146,21 @@ namespace slop::detail::bc4 {
             static constexpr u32 lanes = U::size >= 16 ? static_cast<u32>(U::size) : 16;
             static constexpr u32 vectors = lanes / static_cast<u32>(U::size);
             static_assert(lanes <= span_padding, "a chunk's lanes past the row end must stay inside the span table");
+            // A row's chunks (of up to 16 bases), how many wait for a pass (flush), and how many a narrow pass sums
+            // together.
+            static constexpr u32 chunk_lanes = 16;
+            static constexpr u32 capacity = 64;
+            static constexpr u32 group = 4;
+            // A chunk, packed: the span table entry of lane 0 and pixel value 255 (the row's first entry plus the
+            // base) in the low 32 bits, then the base endpoint of lane 0, the span and the lanes inside the row.
+            using Job = u64;
+            [[nodiscard]] static auto job_of(u32 row, i32 base, i32 d, i32 count) -> Job {
+                return u64{row + static_cast<u32>(base)} | (u64{static_cast<u32>(base)} << 32) | (u64{static_cast<u32>(d)} << 40) | (u64{static_cast<u32>(count)} << 48);
+            }
+            [[nodiscard]] static auto job_at(Job j) -> u32 { return static_cast<u32>(j); }
+            [[nodiscard]] static auto job_base(Job j) -> u32 { return static_cast<u32>(j >> 32) & 0xFFu; }
+            [[nodiscard]] static auto job_d(Job j) -> u32 { return static_cast<u32>(j >> 40) & 0xFFu; }
+            [[nodiscard]] static auto job_count(Job j) -> u32 { return static_cast<u32>(j >> 48); }
 
             // Read from lanes - count on: 0 for the count lanes of a chunk inside the row, all ones for the rest.
             struct PastEnd {
@@ -633,6 +1171,15 @@ namespace slop::detail::bc4 {
                 for(u32 l = lanes; l < 2 * lanes; ++l) { p.v[l] = 0xFFFF; }
                 return p;
             }();
+            // The same for the byte sums, read from 16 - count on.
+            struct PastEnd8 {
+                alignas(16) u8 v[32];
+            };
+            static constexpr PastEnd8 past_end8 = [] {
+                PastEnd8 p{};
+                for(u32 l = 16; l < 32; ++l) { p.v[l] = 0xFF; }
+                return p;
+            }();
 
             struct Pair {
                 u32 e0 = 0;
@@ -640,9 +1187,23 @@ namespace slop::detail::bc4 {
                 u32 error = none;
             };
 
-            u8 v[16] = {};
+            using X = Bytes<Arch>;
+            using V8 = typename X::V;
+
+            // All ones on the i16 lanes of the 16 pixels (in16).
+            struct PixelLanes {
+                alignas(64) i16 v[HV * HS];
+            };
+            static constexpr PixelLanes pixel_lanes = [] {
+                PixelLanes p{};
+                for(u32 n = 0; n < 16; ++n) { p.v[n] = -1; }
+                return p;
+            }();
+
             u32 max_value = 255;
-            const u16* spans = nullptr;
+            SpanTablePointers spans;
+            u8 values[16];  // the 16 values (bytes() as a vector)
+            [[nodiscard]] auto bytes() const -> V8 { return X::load(values); }
             Pair best;   // over both modes
             Pair best8;  // e0 > e1
             Pair best6;  // e0 <= e1
@@ -650,59 +1211,72 @@ namespace slop::detail::bc4 {
             u32 hi = 0;
             u32 inner_lo = 255;  // range of the values other than 0 and max_value
             u32 inner_hi = 0;
-            u16 fixed6[16] = {};  // squared distance of each pixel to the 6-value mode's fixed 0 / max entries
+            u16 fixed6[16];        // squared distance of each pixel to the 6-value mode's fixed 0 / max entries
             u16 fixed6_least = 0;  // the least of them
-            u8 ordered[16] = {};   // the values in the order the rows add them up
-            u16 ordered_fixed6[16] = {};  // fixed6 in that order
-            i32 offset[16] = {};          // pixel i of a row chunk at base c reads table + c + offset[i]
+            std::ptrdiff_t offset[16];    // pixel i of a row chunk at base c reads table + c + offset[i]
             I xp[8];                      // every lane: pixel n | pixel n + 8 << 16
+            I xq[4];                      // every lane: pixel j | j + 4 << 8 | j + 8 << 16 | j + 12 << 24
             H x8[HV];                     // 8 x per pixel lane
             H x1[HV];                     // x per pixel lane
             H in16[HV];                   // all ones on the lanes of the 16 pixels
+            Job jobs[capacity];           // the chunks queued for the next passes (flush)
+            u32 queued = 0;
 
-            Search(const u32* pixel16, u32 channel, const ChannelParams& params, const u16* span_rows, const State& s, u32 b)
+            Search(const u32* pixel16, u32 channel, const ChannelParams& params, const SpanTablePointers& span_rows, const State& s, u32 b)
                 : max_value{params.max_value}, spans{span_rows} {
-                const u32 shift = 8 * channel;
-                for(u32 i = 0; i < 16; ++i) { v[i] = value_of(pixel16[i], shift, params.snorm); }
+                const V8 bytes = X::channel_of(pixel16, channel, params.snorm);
+                X::store(bytes, values);
                 Pair* p[3] = {&best, &best8, &best6};
                 for(u32 m = 0; m < 3; ++m) {
                     p[m]->e0 = static_cast<u32>(s.e0[m][b]);
                     p[m]->e1 = static_cast<u32>(s.e1[m][b]);
                     p[m]->error = static_cast<u32>(s.error[m][b]);
                 }
-                u8 l = 255;
-                u8 h = 0;
-                for(u32 i = 0; i < 16; ++i) {
-                    l = v[i] < l ? v[i] : l;
-                    h = v[i] > h ? v[i] : h;
-                }
-                lo = inner_lo = l;  // without a 0 or max_value, the inner range is the whole range
-                hi = inner_hi = h;
-                for(u32 n = 0; n < 8; ++n) { xp[n] = I(static_cast<i32>(u32{v[n]} | (u32{v[n + 8]} << 16))); }
-                alignas(64) i16 lanes8[HV * HS] = {};
-                alignas(64) i16 lanes1[HV * HS] = {};
-                alignas(64) i16 mask[HV * HS] = {};
-                for(u32 n = 0; n < 16; ++n) {
-                    lanes8[n] = static_cast<i16>(8 * v[n]);
-                    lanes1[n] = static_cast<i16>(v[n]);
-                    mask[n] = -1;
-                }
+                lo = inner_lo = X::least_of(bytes);  // without a 0 or max_value, the inner range is the whole range
+                hi = inner_hi = X::most_of(bytes);
+                alignas(16) u32 words[8];
+                X::pairs(bytes, words);
+                for(u32 n = 0; n < 8; ++n) { xp[n] = I(static_cast<i32>(words[n])); }
+                Lanes::quads(xp, xq);
+                widen(bytes, x1);
                 for(u32 j = 0; j < HV; ++j) {
-                    x8[j] = H::load_aligned(lanes8 + j * HS);
-                    x1[j] = H::load_aligned(lanes1 + j * HS);
-                    in16[j] = H::load_aligned(mask + j * HS);
+                    x8[j] = x1[j] << 3;
+                    in16[j] = H::load_aligned(pixel_lanes.v + j * HS);
                 }
                 if(touches_extreme()) {
-                    u8 il = 255;
-                    u8 ih = 0;
-                    for(u32 i = 0; i < 16; ++i) {
-                        const u8 no_zero = v[i] == 0 ? u8{255} : v[i];
-                        const u8 no_top = v[i] == max_value ? u8{0} : v[i];
-                        il = no_zero < il ? no_zero : il;
-                        ih = no_top > ih ? no_top : ih;
+                    inner_lo = X::least_of(X::either(bytes, X::equal(bytes, X::splat(0))));
+                    inner_hi = X::most_of(X::but(bytes, X::equal(bytes, X::splat(max_value))));
+                }
+            }
+
+            // The 16 values in i16 lanes (the lanes past 15 zero).
+            static void widen(const V8& a, H (&x)[HV]) {
+                if constexpr(std::is_base_of_v<xsimd::avx512bw, Arch>) {
+#if XSIMD_WITH_AVX512BW
+                    x[0] = H(_mm512_cvtepu8_epi16(_mm256_set_m128i(_mm_setzero_si128(), a)));
+#endif
+                } else if constexpr(std::is_base_of_v<xsimd::avx2, Arch>) {
+#if XSIMD_WITH_AVX2
+                    x[0] = H(_mm256_cvtepu8_epi16(a));
+#endif
+                } else if constexpr(std::is_base_of_v<xsimd::sse4_1, Arch>) {
+#if XSIMD_WITH_SSE4_1
+                    x[0] = H(_mm_cvtepu8_epi16(a));
+                    x[1] = H(_mm_unpackhi_epi8(a, _mm_setzero_si128()));
+#endif
+                } else {
+#if defined(__aarch64__) || defined(_M_ARM64)
+                    if constexpr(Madd<Arch>::neon64 && HS == 8) {
+                        x[0] = H(vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(a))));
+                        x[1] = H(vreinterpretq_s16_u16(vmovl_high_u8(a)));
+                        return;
                     }
-                    inner_lo = il;
-                    inner_hi = ih;
+#endif
+                    alignas(64) u8 b[16];
+                    X::store(a, b);
+                    alignas(64) i16 t[HV * HS] = {};
+                    for(u32 n = 0; n < 16; ++n) { t[n] = static_cast<i16>(b[n]); }
+                    for(u32 j = 0; j < HV; ++j) { x[j] = H::load_aligned(t + j * HS); }
                 }
             }
 
@@ -743,7 +1317,7 @@ namespace slop::detail::bc4 {
                 for(u32 c = 0; c < n; c += W) {
                     I p[8];
                     Lanes::palette(I::load_unaligned(e0 + c), I::load_unaligned(e1 + c), static_cast<i32>(max_value), p);
-                    Lanes::error(xp, p).store_unaligned(error + c);
+                    Lanes::error(xp, xq, p).store_unaligned(error + c);
                 }
             }
 
@@ -756,48 +1330,20 @@ namespace slop::detail::bc4 {
 
             // ---- Rows ------------------------------------------------------------------------------------------
 
+            // The rows add up the pixels' entries in any order: the sums saturate and the entries are not negative.
             void prepare_rows() {
-                for(u32 i = 0; i < 16; ++i) {
-                    const u32 f = min_of(v[i], max_value - v[i]);
-                    fixed6[i] = static_cast<u16>(f * f);
-                }
-                u16 m = 0xFFFF;
-                for(u32 i = 0; i < 16; ++i) { m = fixed6[i] < m ? fixed6[i] : m; }
-                fixed6_least = m;
-                // The rows add the pixels up in this order: the smallest and largest values alternately (the ones most
-                // pairs miss), so the first half of a sum already rules most pairs out. Pixel i's rank among the keys
-                // v << 4 | i (distinct, so ties go by position) is how many keys are smaller: a count in vector lanes
-                // instead of a sort's branches.
-                alignas(64) i16 keys[HV * HS] = {};
-                for(u32 i = 0; i < 16; ++i) { keys[i] = static_cast<i16>(u32{v[i]} << 4 | i); }
-                H key[HV];
-                H rank[HV];
-                for(u32 j = 0; j < HV; ++j) {
-                    key[j] = H::load_aligned(keys + j * HS);
-                    rank[j] = H(0);
-                }
-                for(u32 i = 0; i < 16; ++i) {
-                    const H ki(keys[i]);
-                    for(u32 j = 0; j < HV; ++j) { rank[j] = rank[j] + xsimd::select(key[j] > ki, H(1), H(0)); }
-                }
-                alignas(64) i16 ranks[HV * HS];
-                for(u32 j = 0; j < HV; ++j) { rank[j].store_aligned(ranks + j * HS); }
-                // Rank r: the smallest four (r 0..3), the largest four (15..12), the next smallest (4..7), the next
-                // largest (11..8). Pixels 0..3 and 4..7 go to two sums, so the smallest four and the largest four come
-                // first.
-                static constexpr u8 at_rank[16] = {0, 1, 2, 3, 8, 9, 10, 11, 15, 14, 13, 12, 7, 6, 5, 4};
-                for(u32 i = 0; i < 16; ++i) {
-                    const u32 at = at_rank[ranks[i]];
-                    ordered[at] = v[i];
-                    ordered_fixed6[at] = fixed6[i];
-                    offset[at] = 255 - static_cast<i32>(v[i]);
-                }
+                const V8 bytes = this->bytes();
+                const V8 f = X::min(bytes, X::subs(X::splat(max_value), bytes));  // the distances to the fixed entries
+                X::squares(f, fixed6);
+                const u32 least = X::least_of(f);
+                fixed6_least = static_cast<u16>(least * least);
+                X::offsets(bytes, offset);
             }
 
             // Adds 8 pixels' table entries into sum, in two sums of 4 to shorten the chain of dependent adds; sums
             // saturate at 65535. bounded: each entry is at most the pixel's bound (the 6-value mode's fixed entries).
             template<bool bounded>
-            static void add_pixels(const u16* at, const i32* offset, const u16* bound, U (&sum)[vectors]) {
+            static void add_pixels(const u16* at, const std::ptrdiff_t* offset, const u16* bound, U (&sum)[vectors]) {
                 U other[vectors];
                 for(u32 n = 0; n < vectors; ++n) { other[n] = U(0); }
                 for(u32 i = 0; i < 4; ++i) {
@@ -826,89 +1372,171 @@ namespace slop::detail::bc4 {
                 return !xsimd::all(xsimd::ssub(U(static_cast<u16>(best_error)), least) == U(0));
             }
 
-            // Every pair of one mode and span d whose base endpoint (e1 in the 8-value mode, e0 in the 6-value mode)
-            // lies in [first, last] but not in [skip_first, skip_last], and keeps both endpoints in [0, max_value], in
-            // ascending order of the base. Lane l of a chunk holds base c + l; pixel value x reads the span table's
-            // entry for x - (c + l), its squared distance to the nearest entry of the palette at that base (sums
-            // saturate at 65535, above any error that can win: the bounding box alone keeps every pixel within 19 of an
-            // entry).
-            void row(bool eight, u32 d, i32 first, i32 last, i32 skip_first, i32 skip_last) {
-                first = max_i(first, 0);
-                last = min_i(last, static_cast<i32>(max_value - d));
-                if(skip_first <= skip_last) {
-                    // Trim the skipped part off either end; what is left in the middle is the gap.
-                    if(skip_first <= first) { first = max_i(first, skip_last + 1); }
-                    if(skip_last >= last) { last = min_i(last, skip_first - 1); }
+            // The queued chunks (of one mode), in order, `group` at a time summed in one pass over the pixels and then
+            // judged in order. A chunk changes anything only through a sum below the mode's best when it is judged,
+            // and that best only falls, so the sums need to be exact only below the best at the start of their pass,
+            // and judging after the pass picks what judging each chunk right after its sums would.
+            void flush(bool eight) {
+                SLOP_PROFILE(stage_in_scan);
+                const u32 n = queued;
+                if(n == 0) { return; }
+                queued = 0;
+                // In the 6-value mode a pixel costs at most its distance to the fixed 0 / max entries. When every such
+                // distance is at least the mode's best error, leaving that bound out changes no sum that can win: a
+                // sum it would lower is at least that error either way (the best only falls).
+                const bool plain = eight || fixed6_least >= best6.error;
+                // The wide table while the mode's best is above 255, then the narrow one.
+                u32 k = 0;
+                for(; k < n && (eight ? best8.error : best6.error) > 255; ++k) { wide(eight, plain, jobs[k]); }
+                static_assert(group == 4);
+                for(; k + group <= n; k += group) { narrow<group>(eight, plain, jobs + k); }
+                switch(n - k) {
+                case 1: narrow<1>(eight, plain, jobs + k); break;
+                case 2: narrow<2>(eight, plain, jobs + k); break;
+                case 3: narrow<3>(eight, plain, jobs + k); break;
+                default: break;
                 }
-                if(first > last) { return; }
-                scan(eight, d, spans + row_of(eight, d), first, last, skip_first, skip_last);
             }
 
-            // The chunks of a row over its table (a row of the span tables).
-            void scan(bool eight, u32 d, const u16* table, i32 first, i32 last, i32 skip_first, i32 skip_last) {
-                SLOP_PROFILE(stage_in_scan);
-                // Pixel i of the chunk at base c reads from table + c + offset[i]: entry 255 - x + c is for x - c.
-                // In the 6-value mode a pixel costs at most its distance to the fixed 0 / max entries. When every
-                // such distance is at least the mode's best error, leaving that bound out changes no sum that can
-                // win: a sum it would lower is at least that error either way (the best only falls along the row).
-                const bool plain = eight || fixed6_least >= best6.error;
-                // The bases left of the gap, then right of it (one segment when there is no gap).
-                // Pairs in the gap were judged before, so judging them again cannot change anything (only a strictly
-                // lower error replaces a pair); skip the gap only when that takes fewer chunks.
-                const auto chunks = [](i32 n) { return (n + static_cast<i32>(lanes) - 1) / static_cast<i32>(lanes); };
-                const bool gap = skip_first <= skip_last && skip_first > first && skip_last < last &&
-                                 chunks(skip_first - first) + chunks(last - skip_last) < chunks(last - first + 1);
-                const i32 segments[2][2] = {{first, gap ? skip_first - 1 : last}, {gap ? skip_last + 1 : last + 1, last}};
-                for(const auto& segment : segments) {
-                    const i32 seg_first = segment[0];
-                    const i32 seg_last = segment[1];
-                    for(i32 c = seg_first; c <= seg_last; c += static_cast<i32>(lanes)) {
-                        const u16* at = table + c;
-                        const u32 count = min_of(lanes, static_cast<u32>(seg_last - c) + 1);
-                        const u16* pad = past_end.v + lanes - count;
-                        U sum[vectors];
-                        for(u32 n = 0; n < vectors; ++n) { sum[n] = U::load_unaligned(pad + n * U::size); }
-                        if(plain) {
-                            add_pixels<false>(at, offset, ordered_fixed6, sum);
-                        } else {
-                            add_pixels<true>(at, offset, ordered_fixed6, sum);
+            // K queued chunks on the narrow span table, for a mode's best of at most 255: saturating byte sums are
+            // then exact below it and at least it otherwise (min(sum, 255), each entry min(entry, 255)).
+            template<u32 K>
+            void narrow(bool eight, bool plain, const Job* job) {
+                using V = V8;
+                // With one or two chunks, each gets two sums (the adds saturate and add up non-negative entries, so
+                // their order does not matter), to shorten the chains of dependent adds.
+                constexpr bool split = K < 3;
+                const u8* at[K];
+                V sum[K];
+                V more[K];
+                for(u32 k = 0; k < K; ++k) {
+                    at[k] = spans.narrow + job_at(job[k]);
+                    sum[k] = X::load(past_end8.v + chunk_lanes - job_count(job[k]));
+                    more[k] = X::splat(0);
+                }
+                if(plain) {
+                    for(u32 i = 0; i < 16; ++i) {
+                        const std::ptrdiff_t o = offset[i];
+                        for(u32 k = 0; k < K; ++k) {
+                            V& to = split && (i & 1) != 0 ? more[k] : sum[k];
+                            to = X::adds(to, X::load(at[k] + o));
                         }
-                        // Only a sum below the mode's best can change anything; half a sum is already a bound.
-                        if(!any_below(sum, eight ? best8.error : best6.error)) { continue; }
-                        if(plain) {
-                            add_pixels<false>(at, offset + 8, ordered_fixed6 + 8, sum);
-                        } else {
-                            add_pixels<true>(at, offset + 8, ordered_fixed6 + 8, sum);
+                    }
+                } else {
+                    const Caps& c = caps();
+                    for(u32 i = 0; i < 16; ++i) {
+                        const std::ptrdiff_t o = offset[i];
+                        const V cap = X::load(c.v[i]);
+                        for(u32 k = 0; k < K; ++k) {
+                            V& to = split && (i & 1) != 0 ? more[k] : sum[k];
+                            to = X::adds(to, X::min(X::load(at[k] + o), cap));
                         }
-                        // Only a sum below the mode's best can change anything (the best over both modes is no higher).
-                        if(!any_below(sum, eight ? best8.error : best6.error)) { continue; }
-                        U least = sum[0];
-                        for(u32 n = 1; n < vectors; ++n) { least = xsimd::min(least, sum[n]); }
-                        const u16 low = xsimd::reduce_min(least);
-                        // The first lane at the minimum, from the byte mask of the lanes equal to it (two bits per lane).
-                        u64 hits = 0;
-                        for(u32 n = 0; n < vectors; ++n) {
-                            const B bytes = xsimd::bitwise_cast<u8>(xsimd::select(sum[n] == U(low), U(0xFFFF), U(0)));
-                            hits |= static_cast<u64>((bytes != B(0)).mask()) << (n * 2 * U::size);
-                        }
-                        const u32 base = static_cast<u32>(c) + lowest_bit(hits) / 2;
-                        if(eight) {
-                            judge(base + d, base, low);
-                        } else {
-                            judge(base, base + d, low);
-                        }
+                    }
+                }
+                if constexpr(split) {
+                    for(u32 k = 0; k < K; ++k) { sum[k] = X::adds(sum[k], more[k]); }
+                }
+                // Only a sum below the mode's best can change anything.
+                const V target = X::splat(eight ? best8.error : best6.error);
+                V below = X::subs(target, sum[0]);
+                for(u32 k = 1; k < K; ++k) { below = X::either(below, X::subs(target, sum[k])); }
+                if(!X::any(below)) { return; }
+                for(u32 k = 0; k < K; ++k) {
+                    if(K > 1 && !X::any(X::subs(X::splat(eight ? best8.error : best6.error), sum[k]))) { continue; }
+                    u32 low = 0;
+                    const u32 base = job_base(job[k]) + X::first_least(sum[k], low);
+                    if(eight) {
+                        judge(base + job_d(job[k]), base, low);
+                    } else {
+                        judge(base, base + job_d(job[k]), low);
                     }
                 }
             }
 
+            // The 6-value mode's bound of each pixel in every byte, made when a narrow pass first needs it.
+            struct Caps {
+                u8 v[16][16];
+            };
+            Caps caps_;
+            bool caps_ready = false;
+            [[nodiscard]] auto caps() -> const Caps& {
+                if(!caps_ready) {
+                    for(u32 i = 0; i < 16; ++i) { std::memset(caps_.v[i], static_cast<int>(min_of(fixed6[i], 255)), 16); }
+                    caps_ready = true;
+                }
+                return caps_;
+            }
+
+            // One queued chunk on the wide span table.
+            void wide(bool eight, bool plain, Job job) {
+                const u16* at = spans.wide + job_at(job);
+                const u16* pad = past_end.v + lanes - job_count(job);
+                U sum[vectors];
+                for(u32 n = 0; n < vectors; ++n) { sum[n] = U::load_unaligned(pad + n * U::size); }
+                if(plain) {
+                    add_pixels<false>(at, offset, fixed6, sum);
+                    add_pixels<false>(at, offset + 8, fixed6 + 8, sum);
+                } else {
+                    add_pixels<true>(at, offset, fixed6, sum);
+                    add_pixels<true>(at, offset + 8, fixed6 + 8, sum);
+                }
+                // Only a sum below the mode's best can change anything (the best over both modes is no higher).
+                if(!any_below(sum, eight ? best8.error : best6.error)) { return; }
+                U least = sum[0];
+                for(u32 n = 1; n < vectors; ++n) { least = xsimd::min(least, sum[n]); }
+                const u16 low = xsimd::reduce_min(least);
+                // The first lane at the minimum, from the byte mask of the lanes equal to it (two bits per lane).
+                u64 hits = 0;
+                for(u32 n = 0; n < vectors; ++n) {
+                    const B equal = xsimd::bitwise_cast<u8>(xsimd::select(sum[n] == U(low), U(0xFFFF), U(0)));
+                    hits |= static_cast<u64>((equal != B(0)).mask()) << (n * 2 * U::size);
+                }
+                const u32 base = job_base(job) + lowest_bit(hits) / 2;
+                if(eight) {
+                    judge(base + job_d(job), base, low);
+                } else {
+                    judge(base, base + job_d(job), low);
+                }
+            }
+
+            // The pixels at the two ends of a region's range [l, h]: how many, and (6-value mode) what one costs at most
+            // on the fixed 0 / max entries.
+            struct Ends {
+                u32 n_low = 0;
+                u32 n_high = 0;
+                u32 fixed_low = 0;
+                u32 fixed_high = 0;
+            };
+            [[nodiscard]] auto count_of(u32 value) const -> u32 { return X::count(X::equal(bytes(), X::splat(value))); }
+            [[nodiscard]] auto ends_of(u32 l, u32 h) const -> Ends {
+                const auto fixed = [&](u32 x) { return min_of(x, max_value - x) * min_of(x, max_value - x); };
+                return {.n_low = count_of(l), .n_high = count_of(h), .fixed_low = fixed(l), .fixed_high = fixed(h)};
+            }
+
+            // Whether every pair of span d = h - l - gap (gap > 0) costs at least the mode's best: then the pairs miss
+            // the pixels at l or at h, or both, by gap together. A pixel at l below the base costs at least its
+            // squared distance to it (every entry but the 6-value mode's fixed ones lies in [base, base + d]), and at
+            // most its distance to the fixed entries in the 6-value mode. With a + c = gap the misses, n_low a^2 +
+            // n_high c^2 is least at gap^2 n_low n_high / (n_low + n_high); in the 6-value mode a pair may also put
+            // the pixels of one end on the fixed entries. Sums saturate at 65535, so only for a best up to that.
+            [[nodiscard]] auto misses(bool eight, u32 gap, const Ends& e) const -> bool {
+                const u32 target = eight ? best8.error : best6.error;
+                if(target > 0xFFFF) { return false; }
+                if(gap * gap * e.n_low * e.n_high < target * (e.n_low + e.n_high)) { return false; }
+                return eight || (e.n_low * e.fixed_low >= target && e.n_high * e.fixed_high >= target);
+            }
+
             // A Region around [l, h] in one mode (steps: 7 in the 8-value mode, 5 in the 6-value mode), as rows of
             // spans d ascending, each with the bases in ascending order. Pairs inside `inside` (a smaller region
-            // around the same range that already ran) are skipped.
+            // around the same range that already ran) are skipped, and so are the rows that miss the pixels at the
+            // range's ends by too much (misses; the first rows of the region, while they miss with the mode's best at
+            // their turn).
             void region(bool eight, u32 l, u32 h, const Region& g, const Region* inside) {
                 const i32 steps = eight ? 7 : 5;
                 const auto span = static_cast<i32>(h - l);
                 const auto low = static_cast<i32>(l);
                 const auto high = static_cast<i32>(h);
+                const Ends ends = ends_of(l, h);
                 struct Bounds {
                     i32 in = 0;   // how far an endpoint may move inside
                     i32 out = 0;  // and outside
@@ -920,7 +1548,11 @@ namespace slop::detail::bc4 {
                     [[nodiscard]] auto last(i32 lo_value, i32 hi_value, i32 d) const -> i32 { return min_i(lo_value + in, hi_value + out - d); }
                 };
                 const auto bounds = [&](const Region& r) {
-                    const auto quarters = [&](i32 q) { return (q * span + 4 * steps - 1) / (4 * steps) + r.margin; };
+                    // (q span + 4 steps - 1) / (4 steps), by constant divisors.
+                    const auto quarters = [&](i32 q) {
+                        const auto n = static_cast<u32>(q * span + 4 * steps - 1);
+                        return static_cast<i32>(eight ? n / 28u : n / 20u) + r.margin;
+                    };
                     Bounds b;
                     b.in = quarters(r.inset);
                     b.out = quarters(r.outset);
@@ -930,12 +1562,56 @@ namespace slop::detail::bc4 {
                 };
                 const Bounds outer = bounds(g);
                 const Bounds inner = inside != nullptr ? bounds(*inside) : Bounds{};
-                for(i32 d = outer.d_lo; d <= outer.d_hi; ++d) {
-                    const i32 first = outer.first(low, high, d);
-                    const i32 last = outer.last(low, high, d);
-                    const bool skip = d >= inner.d_lo && d <= inner.d_hi;
-                    row(eight, static_cast<u32>(d), first, last, skip ? inner.first(low, high, d) : 1, skip ? inner.last(low, high, d) : 0);
+                i32 d = outer.d_lo;
+                while(d < span && misses(eight, static_cast<u32>(span - d), ends)) { ++d; }
+                // Row d: every pair of span d whose base endpoint (e1 in the 8-value mode, e0 in the 6-value mode) lies
+                // in [max(first_lo, first_hi - d), min(last_lo, last_hi - d)] (so both endpoints in [0, max_value]),
+                // in ascending order of the base, in chunks of up to 16 bases, queued for flush. Lane l of a chunk
+                // holds base c + l; pixel value x reads the span table's entry for x - (c + l), its squared distance
+                // to the nearest entry of the palette at that base (sums saturate at 65535, above any error that can
+                // win: the bounding box alone keeps every pixel within 19 of an entry).
+                const i32 first_lo = max_i(low - outer.out, 0);
+                const i32 first_hi = high - outer.in;
+                const i32 last_lo = low + outer.in;
+                const i32 last_hi = min_i(high + outer.out, static_cast<i32>(max_value));
+                u32 n = 0;  // the chunks queued
+                const auto push = [&](u32 row, i32 first, i32 last, i32 span_d) {
+                    for(i32 c = first; c <= last; c += static_cast<i32>(chunk_lanes)) {
+                        jobs[n] = job_of(row, c, span_d, min_i(static_cast<i32>(chunk_lanes), last - c + 1));
+                        if(++n == capacity) {
+                            queued = n;
+                            flush(eight);
+                            n = 0;
+                        }
+                    }
+                };
+                for(; d <= outer.d_hi; ++d) {
+                    i32 first = max_i(first_lo, first_hi - d);
+                    i32 last = min_i(last_lo, last_hi - d);
+                    if(first > last) { continue; }
+                    const u32 row = row_of(eight, static_cast<u32>(d));
+                    if(d < inner.d_lo || d > inner.d_hi) {
+                        push(row, first, last, d);
+                        continue;
+                    }
+                    // The pairs of `inside` were judged before, so judging them again cannot change anything (only a
+                    // strictly lower error replaces a pair). Trim them off either end; what is left in the middle is
+                    // the gap, skipped only when that takes fewer chunks.
+                    const i32 skip_first = inner.first(low, high, d);
+                    const i32 skip_last = inner.last(low, high, d);
+                    if(skip_first <= skip_last) {
+                        if(skip_first <= first) { first = max_i(first, skip_last + 1); }
+                        if(skip_last >= last) { last = min_i(last, skip_first - 1); }
+                    }
+                    if(first > last) { continue; }
+                    const auto chunks = [](i32 count) { return (count + static_cast<i32>(chunk_lanes) - 1) / static_cast<i32>(chunk_lanes); };
+                    const bool gap = skip_first <= skip_last && skip_first > first && skip_last < last &&
+                                     chunks(skip_first - first) + chunks(last - skip_last) < chunks(last - first + 1);
+                    push(row, first, gap ? skip_first - 1 : last, d);
+                    if(gap) { push(row, skip_last + 1, last, d); }
                 }
+                queued = n;
+                flush(eight);
             }
 
             // The 6-value regions: around the inner range, and around ranges that leave up to g.trim of the smallest
@@ -947,33 +1623,24 @@ namespace slop::detail::bc4 {
                 constexpr u32 most = 3;
                 u32 low[most] = {inner_lo, 256, 256};
                 u32 top[most] = {inner_hi, 0, 0};
+                const V8 bytes = this->bytes();
+                const V8 zero = X::splat(0);
+                const V8 top_value = X::splat(max_value);
+                const V8 is_zero = X::equal(bytes, zero);
+                const V8 is_top = X::equal(bytes, top_value);
                 u32 n_low = 1;
                 for(; n_low <= g.trim && n_low < most; ++n_low) {
-                    u8 next = 255;
-                    u8 found = 0;
-                    const auto after = static_cast<u8>(low[n_low - 1]);
-                    for(u32 i = 0; i < 16; ++i) {
-                        const bool above = v[i] > after && v[i] != max_value;
-                        const u8 candidate = above ? v[i] : u8{255};
-                        next = candidate < next ? candidate : next;
-                        found = above ? u8{1} : found;
-                    }
-                    if(found == 0) { break; }
-                    low[n_low] = next;
+                    // The least value above the last one, other than max_value.
+                    const V8 out = X::either(X::equal(X::subs(bytes, X::splat(low[n_low - 1])), zero), is_top);
+                    if(X::all(out)) { break; }
+                    low[n_low] = X::least_of(X::either(bytes, out));
                 }
                 u32 n_high = 1;
                 for(; n_high <= g.trim && n_high < most; ++n_high) {
-                    u8 next = 0;
-                    u8 found = 0;
-                    const auto below = static_cast<u8>(top[n_high - 1]);
-                    for(u32 i = 0; i < 16; ++i) {
-                        const bool under = v[i] < below && v[i] != 0;
-                        const u8 candidate = under ? v[i] : u8{0};
-                        next = candidate > next ? candidate : next;
-                        found = under ? u8{1} : found;
-                    }
-                    if(found == 0) { break; }
-                    top[n_high] = next;
+                    // The largest value below the last one, other than 0.
+                    const V8 out = X::either(X::equal(X::subs(X::splat(top[n_high - 1]), bytes), zero), is_zero);
+                    if(X::all(out)) { break; }
+                    top[n_high] = X::most_of(X::but(bytes, out));
                 }
                 const u32 inside_trim = inside != nullptr ? inside->trim : 0;
                 for(u32 tl = 0; tl <= g.trim && tl < n_low; ++tl) {
@@ -981,11 +1648,10 @@ namespace slop::detail::bc4 {
                         if(low[tl] > top[th]) { continue; }
                         u32 cost = 0;  // what the dropped values cost on the fixed 0 / max entries alone
                         if(tl + th != 0) {
-                            for(u32 i = 0; i < 16; ++i) {
-                                const u32 x = v[i];
-                                if(x != 0 && x < low[tl]) { cost += x * x; }
-                                if(x != max_value && x > top[th]) { cost += (max_value - x) * (max_value - x); }
-                            }
+                            // x for the values in (0, low), max_value - x for those in (top, max_value).
+                            const V8 below = X::but(bytes, X::either(X::equal(X::subs(X::splat(low[tl]), bytes), zero), is_zero));
+                            const V8 above = X::but(X::subs(top_value, bytes), X::either(X::equal(X::subs(bytes, X::splat(top[th])), zero), is_top));
+                            cost = X::sum_squares(X::either(below, above));
                         }
                         if(cost >= best.error) { continue; }
                         region(false, low[tl], top[th], g, tl + th <= inside_trim ? inside : nullptr);
@@ -1147,7 +1813,7 @@ namespace slop::detail::bc4 {
         // A per-block pass of the search (Search::run) over a chunk's blocks that are not exact yet (block b is
         // pixels[16 b ..]). Unused by the AVX-512 kernels, which run the AVX2 kernel's.
         template<class Arch>
-        [[maybe_unused]] void search_chunk_on(const u32* pixels, u32 n, u32 channel, const ChannelParams& params, const u16* spans, State& state, u32 pass) {
+        [[maybe_unused]] void search_chunk_on(const u32* pixels, u32 n, u32 channel, const ChannelParams& params, const SpanTablePointers& spans, State& state, u32 pass) {
             for(u32 b = 0; b < n; ++b) {
                 if(state.error[0][b] == 0) { continue; }
                 Search<Arch> search{pixels + static_cast<std::size_t>(b) * 16, channel, params, spans, state, b};
@@ -1157,7 +1823,7 @@ namespace slop::detail::bc4 {
         }
 
         template<class Arch>
-        void search_pass(const u32* pixels, u32 n, u32 channel, const ChannelParams& params, const u16* spans, State& state, u32 pass) {
+        void search_pass(const u32* pixels, u32 n, u32 channel, const ChannelParams& params, const SpanTablePointers& spans, State& state, u32 pass) {
 #if SLOP_KERNEL_AVX2
             // The AVX-512 kernels run the AVX2 kernel's per-block passes (bc4.hpp: search_chunk_avx2).
             if constexpr(std::is_base_of_v<xsimd::avx512f, Arch>) {
@@ -1182,54 +1848,88 @@ namespace slop::detail::bc4 {
                 count += state.error[0][b] != 0 ? 1u : 0u;
             }
             for(u32 g = 0; g < count; g += W) {
-                Kernel kernel{pixels, ids + g, count - g < W ? count - g : W, channel, params};
+                Kernel kernel{pixels, ids + g, count - g < W ? count - g : W, channel, params, false};
                 kernel.restore(state);
                 kernel.search_refine();
                 kernel.save(state);
             }
         }
 
-        // One chunk of n <= chunk blocks: block b is pixels[16 b ..] and goes to out + b * stride.
-        template<class Arch>
-        void encode_chunk(const u32* pixels, u32 n, u32 channel, const ChannelParams& params, const u16* spans, u8* out, std::size_t stride, State& state) {
+        // One chunk of n <= chunk blocks: block b is pixels[16 b ..] and goes to out + b * stride. C = 2 (BC5): the
+        // channels `channel` and `channel` + 1, each block's two blocks side by side (store_pair), each channel with
+        // its own State, exactly as two calls with C = 1 would.
+        template<class Arch, u32 C>
+        void encode_chunk(const u32* pixels, u32 n, u32 channel, const ChannelParams& params, const SpanTablePointers& spans, u8* out, std::size_t stride, State* state) {
+            static_assert(C == 1 || C == 2);
             using Kernel = ChannelKernel<Arch>;
             constexpr u32 W = Kernel::W;
             const auto lanes_at = [n](u32 g) { return n - g < W ? n - g : W; };
             if(params.tier < Tier::Balanced) {
                 for(u32 g = 0; g < n; g += W) {
-                    Kernel kernel{pixels, g, lanes_at(g), channel, params};
-                    kernel.front(params.tier);
-                    kernel.store(out, stride);
+                    Kernel a{pixels, g, lanes_at(g), channel, params};
+                    a.front(params.tier);
+                    if constexpr(C == 1) {
+                        a.store(out, stride);
+                    } else {
+                        Kernel b{pixels, g, lanes_at(g), channel + 1, params};
+                        b.front(params.tier);
+                        Kernel::store_pair(a, b, out, stride);
+                    }
                 }
                 return;
             }
             for(u32 g = 0; g < n; g += W) {
-                Kernel kernel{pixels, g, lanes_at(g), channel, params};
-                kernel.front(params.tier);
-                kernel.save(state);
+                for(u32 c = 0; c < C; ++c) {
+                    Kernel kernel{pixels, g, lanes_at(g), channel + c, params};
+                    kernel.front(params.tier);
+                    kernel.save(state[c]);
+                }
             }
             // The search (Search::run).
-            if(params.tier == Tier::Balanced) {
-                search_pass<Arch>(pixels, n, channel, params, spans, state, 0);
-                refine_pass<Arch>(pixels, n, channel, params, state);
-            } else {
-                search_pass<Arch>(pixels, n, channel, params, spans, state, 1);
+            for(u32 c = 0; c < C; ++c) {
+                if(params.tier == Tier::Balanced) {
+                    search_pass<Arch>(pixels, n, channel + c, params, spans, state[c], 0);
+                    refine_pass<Arch>(pixels, n, channel + c, params, state[c]);
+                } else {
+                    search_pass<Arch>(pixels, n, channel + c, params, spans, state[c], 1);
+                }
             }
             for(u32 g = 0; g < n; g += W) {
-                Kernel kernel{pixels, g, lanes_at(g), channel, params};
-                kernel.restore(state);
-                kernel.store(out, stride);
+                Kernel a{pixels, g, lanes_at(g), channel, params, false};
+                a.restore(state[0]);
+                if constexpr(C == 1) {
+                    a.store(out, stride);
+                } else {
+                    Kernel b{pixels, g, lanes_at(g), channel + 1, params, false};
+                    b.restore(state[1]);
+                    Kernel::store_pair(a, b, out, stride);
+                }
+            }
+        }
+
+        // C = 1: channel `channel` of each block to out + b * stride. C = 2 (BC5): channels 0 and 1, R's 8 bytes at
+        // out + b * stride, G's after them.
+        template<class Arch, u32 C = 1>
+        void encode_channel_blocks_on(const u32* pixels, u32 count, u32 channel, const ChannelParams& params, u8* out, std::size_t stride) {
+            const SpanTablePointers spans = params.tier >= Tier::Balanced ? span_tables() : SpanTablePointers{};
+            State state[C];
+            for(u32 base = 0; base < count; base += chunk) {
+                const u32 n = count - base < chunk ? count - base : chunk;
+                encode_chunk<Arch, C>(pixels + static_cast<std::size_t>(base) * 16, n, channel, params, spans, out + static_cast<std::size_t>(base) * stride, stride, state);
+            }
+        }
+
+        // BC2's alpha blocks: block b (pixels[16 b ..]) to out + b * stride.
+        template<class Arch>
+        void encode_bc2_alpha_blocks_on(const u32* pixels, u32 count, u8* out, std::size_t stride) {
+            for(u32 b = 0; b < count; ++b) {
+                Bytes<Arch>::bc2_alpha(Bytes<Arch>::channel_of(pixels + static_cast<std::size_t>(b) * 16, 3, false), out + static_cast<std::size_t>(b) * stride);
             }
         }
 
         template<class Arch>
-        void encode_channel_blocks_on(const u32* pixels, u32 count, u32 channel, const ChannelParams& params, u8* out, std::size_t stride) {
-            const u16* spans = params.tier >= Tier::Balanced ? span_tables() : nullptr;
-            State state;
-            for(u32 base = 0; base < count; base += chunk) {
-                const u32 n = count - base < chunk ? count - base : chunk;
-                encode_chunk<Arch>(pixels + static_cast<std::size_t>(base) * 16, n, channel, params, spans, out + static_cast<std::size_t>(base) * stride, stride, state);
-            }
+        void encode_channel_pair_blocks_on(const u32* pixels, u32 count, const ChannelParams& params, u8* out, std::size_t stride) {
+            encode_channel_blocks_on<Arch, 2>(pixels, count, 0, params, out, stride);
         }
     }
 }

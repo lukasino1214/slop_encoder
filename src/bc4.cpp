@@ -28,23 +28,26 @@ namespace slop::detail {
         }
 
         // The span tables: row (mode, d) entry j is T(255 - j), T(u) = min(min_k |u - o_k|, 255)^2 over the offsets o_k of
-        // span d (offsets()), for u in -255..255; the padding after it is all ones.
+        // span d (offsets()), for u in -255..255; the padding after it is all ones. The narrow table holds min(T, 255).
         struct SpanTables {
-            u16 entries[2 * 256 * span_row];
+            u16 wide[2 * 256 * span_row];
+            u8 narrow[2 * 256 * span_row];
             SpanTables() {
                 for(u32 mode = 0; mode < 2; ++mode) {
                     for(u32 d = 0; d < 256; ++d) {
                         const std::array<i32, 8> o = offsets(mode == 1, d);
-                        u16* row = entries + span_row_of(mode == 1, d);
+                        const u32 row = span_row_of(mode == 1, d);
                         for(u32 j = 0; j < span_row; ++j) {
                             if(j > 510) {
-                                row[j] = 0xFFFF;
+                                wide[row + j] = 0xFFFF;
+                                narrow[row + j] = 0xFF;
                                 continue;
                             }
                             const i32 u = 255 - static_cast<i32>(j);
                             i32 m = 255;
                             for(u32 k = 0; k < 8; ++k) { m = std::min(m, std::abs(u - o[k])); }
-                            row[j] = static_cast<u16>(m * m);
+                            wide[row + j] = static_cast<u16>(m * m);
+                            narrow[row + j] = static_cast<u8>(std::min(m * m, 255));
                         }
                     }
                 }
@@ -52,9 +55,9 @@ namespace slop::detail {
         };
     }
 
-    auto span_tables() -> const u16* {
+    auto span_tables() -> SpanTablePointers {
         static const SpanTables tables;
-        return tables.entries;
+        return {.wide = tables.wide, .narrow = tables.narrow};
     }
 
     namespace bc4 {
@@ -67,27 +70,82 @@ namespace slop::detail {
         }
 #endif
 
-        void encode_channel_blocks_with(Isa isa, const u32* pixels, u32 count, u32 channel, const ChannelParams& params, u8* out, std::size_t stride) {
+// Calls entry point `name` of the kernel for isa with the arguments that follow.
 #if SLOP_KERNEL_SSE42
-            if(isa == Isa::Sse42) { encode_channel_blocks_sse42(pixels, count, channel, params, out, stride); }
+    #define SLOP_BC4_SSE42(name, ...) \
+        if(isa == Isa::Sse42) { name##_sse42(__VA_ARGS__); }
+#else
+    #define SLOP_BC4_SSE42(name, ...)
 #endif
 #if SLOP_KERNEL_AVX2
-            if(isa == Isa::Avx2 || isa == Isa::AvxVnni) { encode_channel_blocks_avx2(pixels, count, channel, params, out, stride); }  // (no kernel of its own)
+    #define SLOP_BC4_AVX2(name, ...) \
+        if(isa == Isa::Avx2 || (isa == Isa::AvxVnni && SLOP_KERNEL_AVXVNNI == 0)) { name##_avx2(__VA_ARGS__); }
+#else
+    #define SLOP_BC4_AVX2(name, ...)
+#endif
+#if SLOP_KERNEL_AVXVNNI
+    #define SLOP_BC4_AVXVNNI(name, ...) \
+        if(isa == Isa::AvxVnni) { name##_avxvnni(__VA_ARGS__); }
+#else
+    #define SLOP_BC4_AVXVNNI(name, ...)
 #endif
 #if SLOP_KERNEL_AVX512
-            if(isa == Isa::Avx512) { encode_channel_blocks_avx512(pixels, count, channel, params, out, stride); }
+    #define SLOP_BC4_AVX512(name, ...) \
+        if(isa == Isa::Avx512) { name##_avx512(__VA_ARGS__); }
+#else
+    #define SLOP_BC4_AVX512(name, ...)
 #endif
 #if SLOP_KERNEL_AVX512VNNI
-            if(isa == Isa::Avx512Vnni) { encode_channel_blocks_avx512vnni(pixels, count, channel, params, out, stride); }
+    #define SLOP_BC4_AVX512VNNI(name, ...) \
+        if(isa == Isa::Avx512Vnni) { name##_avx512vnni(__VA_ARGS__); }
+#else
+    #define SLOP_BC4_AVX512VNNI(name, ...)
 #endif
 #if SLOP_KERNEL_DEFAULT
-            if(isa == Isa::Default) { encode_channel_blocks_default(pixels, count, channel, params, out, stride); }
+    #define SLOP_BC4_DEFAULT(name, ...) \
+        if(isa == Isa::Default) { name##_default(__VA_ARGS__); }
+#else
+    #define SLOP_BC4_DEFAULT(name, ...)
 #endif
+#define SLOP_BC4_DISPATCH(name, ...)       \
+    SLOP_BC4_SSE42(name, __VA_ARGS__)      \
+    SLOP_BC4_AVX2(name, __VA_ARGS__)       \
+    SLOP_BC4_AVXVNNI(name, __VA_ARGS__)    \
+    SLOP_BC4_AVX512(name, __VA_ARGS__)     \
+    SLOP_BC4_AVX512VNNI(name, __VA_ARGS__) \
+    SLOP_BC4_DEFAULT(name, __VA_ARGS__)
+
+        void encode_channel_blocks_with(Isa isa, const u32* pixels, u32 count, u32 channel, const ChannelParams& params, u8* out, std::size_t stride) {
+            SLOP_BC4_DISPATCH(encode_channel_blocks, pixels, count, channel, params, out, stride)
         }
+
+        void encode_channel_pair_blocks_with(Isa isa, const u32* pixels, u32 count, const ChannelParams& params, u8* out, std::size_t stride) {
+            SLOP_BC4_DISPATCH(encode_channel_pair_blocks, pixels, count, params, out, stride)
+        }
+
+        void encode_bc2_alpha_blocks_with(Isa isa, const u32* pixels, u32 count, u8* out, std::size_t stride) {
+            SLOP_BC4_DISPATCH(encode_bc2_alpha_blocks, pixels, count, out, stride)
+        }
+
+#undef SLOP_BC4_DISPATCH
+#undef SLOP_BC4_SSE42
+#undef SLOP_BC4_AVX2
+#undef SLOP_BC4_AVXVNNI
+#undef SLOP_BC4_AVX512
+#undef SLOP_BC4_AVX512VNNI
+#undef SLOP_BC4_DEFAULT
     }
 
     void encode_channel_blocks(const u32* pixels, u32 count, u32 channel, const ChannelParams& params, u8* out, std::size_t stride) {
         bc4::encode_channel_blocks_with(best_isa(), pixels, count, channel, params, out, stride);
+    }
+
+    void encode_channel_pair_blocks(const u32* pixels, u32 count, const ChannelParams& params, u8* out, std::size_t stride) {
+        bc4::encode_channel_pair_blocks_with(best_isa(), pixels, count, params, out, stride);
+    }
+
+    void encode_bc2_alpha_blocks(const u32* pixels, u32 count, u8* out, std::size_t stride) {
+        bc4::encode_bc2_alpha_blocks_with(best_isa(), pixels, count, out, stride);
     }
 
     void encode_bc2_alpha(const u32* pixel16, u8* out8) {

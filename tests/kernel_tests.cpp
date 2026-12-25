@@ -560,3 +560,121 @@ TEST_CASE("channel kernels: interleaved output and solid blocks") {
         }
     }
 }
+
+namespace {
+    // A BC4 block's squared error over channel 0 of the pixels (UNORM), on the palette the encoder uses (bc4_kernel.hpp).
+    auto bc4_error(const u8* block, const u32* pixel16) -> u32 {
+        constexpr u32 w6[6] = {9363, 18724, 28086, 37450, 46812, 56173};
+        constexpr u32 w4[4] = {13107, 26215, 39321, 52429};
+        const u32 e0 = block[0];
+        const u32 e1 = block[1];
+        u32 p[8] = {e0, e1, 0, 0, 0, 0, 0, 255};
+        if(e0 > e1) {
+            for(u32 k = 0; k < 6; ++k) { p[k + 2] = (w6[5 - k] * e0 + w6[k] * e1 + 32768) >> 16; }
+        } else {
+            for(u32 k = 0; k < 4; ++k) { p[k + 2] = (w4[3 - k] * e0 + w4[k] * e1 + 32768) >> 16; }
+        }
+        u64 indices = 0;
+        for(u32 k = 0; k < 6; ++k) { indices |= static_cast<u64>(block[2 + k]) << (8 * k); }
+        u32 error = 0;
+        for(u32 i = 0; i < 16; ++i) {
+            const int d = static_cast<int>(pixel16[i] & 0xFF) - static_cast<int>(p[(indices >> (3 * i)) & 7]);
+            error += static_cast<u32>(d * d);
+        }
+        return error;
+    }
+}
+
+TEST_CASE("channel kernels: no tier ends with a larger error than Realtime's or Fast's") {
+    // Every tier starts from Realtime's pairs, and from Balanced on from Fast's, and takes only a strictly lower
+    // error, so a judge that gets an error wrong shows up as a block that ends worse. The blocks: a cluster with a
+    // few 0 and 255 values among it, where both modes compete and narrow 8-value pairs leave pixels far from every
+    // entry.
+    constexpr u32 count = 600;
+    std::vector<u32> pixels(static_cast<std::size_t>(count) * 16);
+    Lcg rng{23};
+    for(u32 b = 0; b < count; ++b) {
+        const int center = rng.range(10, 245);
+        const int spread = rng.range(1, 8);
+        const u32 zeros = rng.next() % 4;
+        const u32 tops = rng.next() % 4;
+        for(u32 i = 0; i < 16; ++i) {
+            const int v = i < zeros ? 0 : (i < zeros + tops ? 255 : center + rng.range(-spread, spread));
+            pixels[b * 16 + (i * 7) % 16] = rgba(v, 0, 0, 255);
+        }
+    }
+    for(const Isa isa : available_isas()) {
+        INFO(std::string{isa_name(isa)});
+        std::vector<std::vector<u8>> out;
+        for(const Tier tier : all_tiers) { out.push_back(encode(isa, pixels.data(), count, {tier, false, 0})); }
+        u32 worse = 0;
+        for(u32 b = 0; b < count; ++b) {
+            const u32* block = &pixels[static_cast<std::size_t>(b) * 16];
+            const u32 realtime = bc4_error(&out[0][static_cast<std::size_t>(b) * 8], block);
+            const u32 fast = bc4_error(&out[1][static_cast<std::size_t>(b) * 8], block);
+            worse += fast > realtime ? 1 : 0;
+            for(std::size_t t = 2; t < out.size(); ++t) { worse += bc4_error(&out[t][static_cast<std::size_t>(b) * 8], block) > fast ? 1 : 0; }
+        }
+        CHECK(worse == 0);
+    }
+}
+
+#if defined(SLOP_JUDGE_TESTS)
+namespace slop::detail::bc4 {
+    // tests/bc4_judge_<isa>.cpp
+    auto judge_mismatches_sse42(u32 seed, u32 rounds) -> u32;
+    auto judge_mismatches_avx2(u32 seed, u32 rounds) -> u32;
+    auto judge_mismatches_avxvnni(u32 seed, u32 rounds) -> u32;
+    auto judge_mismatches_avx512(u32 seed, u32 rounds) -> u32;
+    auto judge_mismatches_avx512vnni(u32 seed, u32 rounds) -> u32;
+}
+
+TEST_CASE("channel kernels: the byte judge gives the 16-bit judge's errors") {
+    using Judge = u32 (*)(u32, u32);
+    const std::pair<Isa, Judge> judges[] = {{Isa::Sse42, bc4::judge_mismatches_sse42}, {Isa::Avx2, bc4::judge_mismatches_avx2}, {Isa::AvxVnni, bc4::judge_mismatches_avxvnni},
+                                            {Isa::Avx512, bc4::judge_mismatches_avx512}, {Isa::Avx512Vnni, bc4::judge_mismatches_avx512vnni}};
+    for(const auto& [isa, judge] : judges) {
+        if(!isa_available(isa)) { continue; }
+        INFO(std::string{isa_name(isa)});
+        CHECK(judge(29, 4000) == 0);
+    }
+}
+#endif
+
+TEST_CASE("channel kernels: BC5's pair entry gives the bytes of two single-channel calls") {
+    // 300 blocks: whole chunks' worth of vectors and a partial vector at the end on every width; stride 16 (whole
+    // vector stores) and 24 (one block at a time, the bytes between untouched).
+    const std::vector<u32> pixels = make_channel_blocks(300, 13);
+    const u32 count = static_cast<u32>(pixels.size() / 16);
+    for(const Isa isa : available_isas()) {
+        for(const Tier tier : all_tiers) {
+            for(const bool snorm : {false, true}) {
+                for(const std::size_t stride : {std::size_t{16}, std::size_t{24}}) {
+                    INFO(std::string{slop::tier_name(tier)} << (snorm ? " snorm, " : " unorm, ") << std::string{isa_name(isa)} << ", stride " << stride);
+                    const ChannelParams params = make_channel_params(tier, snorm);
+                    std::vector<u8> two(static_cast<std::size_t>(count) * stride, 0xCD);
+                    bc4::encode_channel_blocks_with(isa, pixels.data(), count, 0, params, two.data(), stride);
+                    bc4::encode_channel_blocks_with(isa, pixels.data(), count, 1, params, two.data() + 8, stride);
+                    std::vector<u8> pair(static_cast<std::size_t>(count) * stride, 0xCD);
+                    bc4::encode_channel_pair_blocks_with(isa, pixels.data(), count, params, pair.data(), stride);
+                    CHECK(pair == two);
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("BC2 alpha: the kernels give the scalar encoder's bytes") {
+    // Every alpha value (16 blocks of 16 consecutive values, the other channels noise), then mixed blocks.
+    std::vector<u32> pixels = make_channel_blocks(200, 17);
+    for(u32 a = 0; a < 256; ++a) { pixels[a] = (pixels[a] & 0x00FFFFFFu) | (a << 24); }
+    const u32 count = static_cast<u32>(pixels.size() / 16);
+    std::vector<u8> expected(static_cast<std::size_t>(count) * 16, 0xCD);
+    for(u32 b = 0; b < count; ++b) { encode_bc2_alpha(&pixels[static_cast<std::size_t>(b) * 16], &expected[static_cast<std::size_t>(b) * 16]); }
+    for(const Isa isa : available_isas()) {
+        INFO(std::string{isa_name(isa)});
+        std::vector<u8> out(static_cast<std::size_t>(count) * 16, 0xCD);
+        bc4::encode_bc2_alpha_blocks_with(isa, pixels.data(), count, out.data(), 16);
+        CHECK(out == expected);
+    }
+}
