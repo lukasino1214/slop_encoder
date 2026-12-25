@@ -149,11 +149,11 @@ results for the encoders slopbench does not build:
 
 | Encoder | Mpix/s | PSNR | block p1 | FLIP |
 |---|---|---|---|---|
-| slop Realtime | 62.8 | 48.93 | 41.61 | 0.0146 |
-| slop Fast | 20.4 | 49.48 | 42.23 | 0.0140 |
-| slop Balanced | 8.11 | 49.90 | 42.43 | 0.0128 |
-| slop High | 2.70 | 50.08 | 42.64 | 0.0126 |
-| slop Production | 1.37 | 50.15 | 42.70 | 0.0125 |
+| slop Realtime | 71.3 | 48.93 | 41.61 | 0.0146 |
+| slop Fast | 26.4 | 49.48 | 42.23 | 0.0140 |
+| slop Balanced | 9.51 | 49.90 | 42.43 | 0.0128 |
+| slop High | 3.38 | 50.08 | 42.64 | 0.0126 |
+| slop Production | 1.61 | 50.15 | 42.70 | 0.0125 |
 | bc7e ultrafast | 93.2 | 47.67 | 39.00 | 0.0161 |
 | basisu bc7f partial | 51.5 | 47.97 | 40.38 | 0.0164 |
 | bc7e veryfast | 11.3 | 49.38 | 42.03 | 0.0141 |
@@ -167,11 +167,11 @@ The other categories, PSNR (dB) at Mpix/s:
 
 | Encoder | photo | albedo_alpha | normal | orm |
 |---|---|---|---|---|
-| slop Realtime | 44.90 at 50.6 | 47.12 at 68.1 | 41.67 at 52.7 | 46.04 at 49.4 |
-| slop Fast | 45.53 at 15.8 | 47.99 at 21.4 | 42.46 at 18.3 | 46.64 at 18.9 |
-| slop Balanced | 45.75 at 6.94 | 48.42 at 6.95 | 42.85 at 8.16 | 47.19 at 7.98 |
-| slop High | 45.89 at 2.39 | 48.51 at 2.96 | 43.16 at 2.80 | 47.57 at 2.74 |
-| slop Production | 45.94 at 1.22 | 48.57 at 1.36 | 43.21 at 1.51 | 47.62 at 1.51 |
+| slop Realtime | 44.90 at 58.2 | 47.12 at 74.6 | 41.67 at 60.3 | 46.04 at 58.5 |
+| slop Fast | 45.53 at 20.2 | 47.99 at 27.7 | 42.46 at 23.6 | 46.64 at 24.1 |
+| slop Balanced | 45.75 at 8.12 | 48.42 at 8.36 | 42.85 at 9.52 | 47.19 at 9.53 |
+| slop High | 45.89 at 2.89 | 48.51 at 3.54 | 43.16 at 3.45 | 47.57 at 3.47 |
+| slop Production | 45.94 at 1.40 | 48.57 at 1.60 | 43.21 at 1.77 | 47.62 at 1.77 |
 | basisu bc7f partial | 44.19 at 37.1 | 46.29 at 70.0 | 41.35 at 30.7 | 45.53 at 28.1 |
 | bc7e veryfast | 45.35 at 10.9 | 47.55 at 7.70 | 40.68 at 11.1 | 44.89 at 11.3 |
 | bc7e basic | 45.63 at 2.86 | 48.01 at 2.79 | 42.46 at 2.91 | 47.17 at 2.98 |
@@ -304,8 +304,8 @@ How BC6H runs:
   (src/bc6h.cpp) runs instead. Every kernel gives the scalar encoder's bytes, and the tests compare them block by
   block.
 - BC6H also has an AVX-VNNI kernel: AVX2 with the VEX `vpdpwssd` of Intel's cores from Alder Lake on, which lack
-  AVX-512. BC4/BC5 have one too; BC1–BC3 colour and BC7 run their AVX2 kernel there. The Ryzen below has no AVX-VNNI, so that kernel is not
-  measured. It is tested there with `vpdpwssd` replaced by `vpmaddwd` and an add.
+  AVX-512. BC4/BC5 and BC7 have one too; BC1–BC3 colour runs its AVX2 kernel there. The Ryzen below has no AVX-VNNI,
+  so that kernel is not measured. It is tested there with `vpdpwssd` replaced by `vpmaddwd` and an add.
 - One block per lane for the fitting, the quantization, the shape ranking and every candidate's error: 16 blocks per
   vector with AVX-512, 8 with AVX2, 4 with SSE4.2. Shapes are tried in the order of their ranks only, so a block's
   state per shape lives in 12 rank slots. The stages' gates, the modes tried and the ladders of modes that reach a
@@ -363,8 +363,9 @@ Speed of the BC6H kernels and of the scalar encoder, in Mpix/s (all give the sam
 
 How BC7 runs:
 - A kernel for each instruction set, as for BC1–BC5 (SSE4.2, AVX2, AVX-512 and AVX-512 VNNI on x86-64, the
-  compiler's default elsewhere), picked at run time; with AVX-VNNI it runs the AVX2 kernel. On an x86-64 CPU without
-  SSE4.2, the scalar encoder (src/bc7.cpp) runs instead. Every kernel gives the bytes of 0.6.0's scalar encoder: the tests compare them with it block by block,
+  compiler's default elsewhere), picked at run time. As BC6H, BC7 also has an AVX-VNNI kernel. The Ryzen below has no
+  AVX-VNNI, so that kernel is not measured. It is tested there in a build that gives the same code EVEX encodings
+  (AVX-512 VL). On an x86-64 CPU without SSE4.2, the scalar encoder (src/bc7.cpp) runs instead. Every kernel gives the bytes of 0.6.0's scalar encoder: the tests compare them with it block by block,
   and with 0.6.0's output.
 - One block per lane for every stage, the hill climbs included: 16 blocks per vector with AVX-512, 8 with AVX2, 4 with
   SSE4.2. The work comes in chunks of 128 blocks. Each step lists the blocks that take it, and runs them W at a time.
@@ -375,6 +376,10 @@ How BC7 runs:
 - With integer channel weights of at most 16 in all, the judge uses 16-bit integer multiply-adds (`pmaddwd`,
   `vpdpwssd` with VNNI). That covers the uniform metric, also with alpha weight 0. Every value is an integer below
   2^24, so the result equals the float error exactly. Other weights use the float path.
+- The judge builds its palettes two channels at a time, in 16-bit pairs. With integer weights it sums the errors as
+  integers. It flips a subset's indices by one XOR of the packed nibbles.
+- The partition rankings walk each subset's pixel list. With AVX-512, per-lane table reads are `vpermt2d` permutes,
+  and gathers elsewhere.
 - Weights above 2^96 are read as 2^96. With a weight above about 1e31, 0.6.0 could write uninitialised bytes.
 - [docs/bc7_simd.md](docs/bc7_simd.md) has the design, what came from the other kernels and what each idea was worth,
   and what the port found in the scalar encoder.
@@ -385,36 +390,38 @@ Speed of the BC7 kernels and of the scalar encoder, in Mpix/s (all give the same
 - One thread pinned to a core of the same Ryzen 9 7950X, best of two passes.
 - The scalar column is the scalar encoder of the same build, which `-march=native` lets the compiler vectorise for
   AVX-512. Built for baseline x86-64 (`SLOP_NATIVE=OFF`), as it runs on the CPUs it serves (those without SSE4.2), it
-  reaches 20.9, 5.80, 2.70, 0.90 and 0.47 Mpix/s without alpha, Realtime to Production, and that build's SSE4.2 kernel
-  39.9, 11.8, 4.99, 1.66 and 0.92.
+  reaches 21.8, 6.18, 2.77, 0.92 and 0.49 Mpix/s without alpha, Realtime to Production, and that build's SSE4.2 kernel
+  51.1, 17.6, 6.87, 2.45 and 1.21.
 
 | Without alpha | scalar | SSE4.2 | AVX2 | AVX-512 | AVX-512 VNNI |
 |---|---|---|---|---|---|
-| Realtime | 42.1 | 48.6 | 76.2 | 77.5 | 77.2 |
-| Fast | 14.3 | 13.0 | 22.6 | 23.8 | 24.8 |
-| Balanced | 6.09 | 5.98 | 9.95 | 10.4 | 10.4 |
-| High | 2.25 | 1.83 | 3.13 | 3.40 | 3.44 |
-| Production | 1.05 | 1.00 | 1.70 | 1.78 | 1.78 |
-| Realtime, perceptual | 38.1 | 44.8 | 71.4 | 72.1 | 75.9 |
-| Production, perceptual | 1.07 | 0.94 | 1.58 | 1.58 | 1.57 |
+| Realtime | 41.9 | 58.1 | 85.4 | 83.1 | 83.2 |
+| Fast | 15.4 | 19.7 | 30.4 | 31.3 | 31.5 |
+| Balanced | 6.10 | 7.51 | 11.8 | 11.9 | 11.7 |
+| High | 2.26 | 2.66 | 4.24 | 4.23 | 4.25 |
+| Production | 1.08 | 1.32 | 2.15 | 2.07 | 2.13 |
+| Realtime, perceptual | 42.4 | 51.7 | 80.1 | 82.8 | 82.2 |
+| Production, perceptual | 1.05 | 1.13 | 1.84 | 1.77 | 1.72 |
 
 | With alpha | scalar | SSE4.2 | AVX2 | AVX-512 | AVX-512 VNNI |
 |---|---|---|---|---|---|
-| Realtime | 43.4 | 54.6 | 85.1 | 85.7 | 86.1 |
-| Fast | 20.6 | 19.9 | 32.6 | 35.1 | 35.0 |
-| Balanced | 5.01 | 4.24 | 7.05 | 7.64 | 7.56 |
-| High | 3.16 | 3.04 | 4.98 | 4.94 | 4.98 |
-| Production | 1.18 | 1.12 | 1.79 | 1.88 | 1.82 |
-| Realtime, perceptual | 42.6 | 47.4 | 75.3 | 79.8 | 79.9 |
-| Production, perceptual | 1.16 | 0.96 | 1.60 | 1.56 | 1.55 |
+| Realtime | 42.8 | 64.3 | 96.3 | 92.2 | 92.0 |
+| Fast | 20.6 | 27.4 | 41.9 | 41.8 | 41.9 |
+| Balanced | 4.88 | 5.60 | 8.91 | 9.00 | 8.99 |
+| High | 3.16 | 3.81 | 5.91 | 5.66 | 5.68 |
+| Production | 1.18 | 1.44 | 2.28 | 2.19 | 2.14 |
+| Realtime, perceptual | 42.9 | 52.5 | 81.2 | 84.5 | 85.5 |
+| Production, perceptual | 1.14 | 1.13 | 1.79 | 1.68 | 1.69 |
 
-- The AVX2 and AVX-512 kernels run 1.3–2× as fast as the native scalar encoder. In a baseline build, where 0.6.0 ran
-  the scalar encoder as SSE2 code on every CPU, they run 3–4× as fast as it.
+- The AVX2 and AVX-512 kernels run 1.4–2.25× as fast as the native scalar encoder, about 2× with the uniform metric at
+  every tier. In a baseline build, where 0.6.0 ran the scalar encoder as SSE2 code on every CPU, they run 2.75–4.9× as
+  fast as it.
+- These kernels run at 1.07–1.42× the speed of 0.7.0's first ones. docs/bc7_simd.md lists what each change gained.
 - `-march=native` lets every kernel of the native build use the CPU's whole instruction set: on this CPU its AVX2
-  kernel uses AVX-512's 32 registers and mask registers on 256-bit vectors. 512-bit vectors gain at most about 10%
-  over that (Zen 4 runs a 512-bit operation as two 256-bit halves). In the baseline build the AVX2 kernel uses AVX2
-  alone. There AVX-512 is 13–21% faster from Fast up: 20.4, 7.97, 2.83 and 1.50 Mpix/s without alpha against 23.4,
-  9.67, 3.33 and 1.70.
+  kernel uses AVX-512's 32 registers and mask registers on 256-bit vectors. 512-bit vectors are within about 7% of
+  that either way (Zen 4 runs a 512-bit operation as two 256-bit halves). In the baseline build the AVX2 kernel uses
+  AVX2 alone. There AVX-512 is 7–12% faster from Fast up without alpha: 28.4, 10.2, 3.73 and 1.85 Mpix/s against
+  30.5, 11.5, 4.14 and 2.00.
 - The perceptual metric keeps the float judge, so it gains less.
 
 The rules for every format:

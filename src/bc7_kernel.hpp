@@ -27,9 +27,10 @@
 // busy while the climbs, which take from 1 to 8 cycles, end at different times.
 //
 // With integer weights summing to at most 16 (KernelParams::integer_weights: uniform weights, and {1, 1, 1, 0}), every
-// error is an integer below 2^24, which a float holds exactly. The judge then works on 16-bit pairs (madd16, vpdpwssd
-// with VNNI) and gives the float judge's bits; other weights take the float judge. The kernel writes each block's bits
-// itself (write_block), with the layout of bc7.cpp's writer.
+// error is an integer below 2^24, which a float holds exactly. The judge then works on 16-bit pairs (its palettes two
+// channels per vpmullw, its errors by madd16: pmaddwd, or vpdpwssd with VNNI), sums the errors as integers, and gives
+// the float judge's bits; other weights take the float judge. The kernel writes each block's bits itself
+// (write_block), with the layout of bc7.cpp's writer.
 
 #include "kernel_prelude.hpp"
 
@@ -68,6 +69,10 @@ namespace slop::detail::bc7 {
             i32 anchor1[2][64] = {};
             i32 anchor2[64] = {};
             f32 inv[2][3][64] = {};
+            i32 nibbles[3][2][64] = {};  // 0xF per pixel of subset 1 (two subsets, three), subset 2 (three), per word
+            // Packed for one lookup: one[0] | anchor1[0] << 16, one[1] | two << 16, and anchor1[1] | anchor2 << 8.
+            i32 words[2][64] = {};
+            i32 anchors3[64] = {};
         };
         constexpr PartitionTable partition_table = [] {
             PartitionTable t;
@@ -91,6 +96,56 @@ namespace slop::detail::bc7 {
                 t.inv[1][0][s] = 1.0f / static_cast<f32>(16 - n3a - n3b);
                 t.inv[1][1][s] = 1.0f / static_cast<f32>(n3a);
                 t.inv[1][2][s] = 1.0f / static_cast<f32>(n3b);
+                t.words[0][s] = t.one[0][s] | (t.anchor1[0][s] << 16);
+                t.words[1][s] = t.one[1][s] | (t.two[s] << 16);
+                t.anchors3[s] = t.anchor1[1][s] | (t.anchor2[s] << 8);
+                const i32 members[3] = {partitions2[s], partitions3[0][s], partitions3[1][s]};
+                for(u32 k = 0; k < 3; ++k) {
+                    for(u32 i = 0; i < 16; ++i) {
+                        if(((static_cast<u32>(members[k]) >> i) & 1u) != 0) { t.nibbles[k][i >> 3][s] = static_cast<i32>(static_cast<u32>(t.nibbles[k][i >> 3][s]) | (15u << (4 * (i & 7u)))); }
+                    }
+                }
+            }
+            return t;
+        }();
+
+        // The distinct values of an anchor table (anchor1[0], anchor1[1], anchor2): a lane's anchor is one of them, so
+        // a select per value reads its index (2-subset anchors take 4 values, 3-subset ones 8 and 6).
+        struct Distinct {
+            u32 count = 0;
+            u32 value[16] = {};
+        };
+        constexpr auto distinct_of(const i32 (&a)[64]) -> Distinct {
+            Distinct d;
+            for(u32 v = 0; v < 16; ++v) {
+                bool seen = false;
+                for(u32 s = 0; s < 64; ++s) { seen = seen || a[s] == static_cast<i32>(v); }
+                if(seen) { d.value[d.count++] = v; }
+            }
+            return d;
+        }
+        constexpr Distinct anchor_values[3] = {distinct_of(partition_table.anchor1[0]), distinct_of(partition_table.anchor1[1]), distinct_of(partition_table.anchor2)};
+        static_assert(anchor_values[0].count == 4 && anchor_values[1].count == 8 && anchor_values[2].count == 6);
+
+        // Per partition, each subset's pixels in ascending order (two subsets: lists 0 and 1; three: lists 2, 3 and 4,
+        // list 2 + r for subset r), and each pixel's subset. The ranking's estimates, which have the same partition in
+        // every lane, walk these lists instead of masking all 16 pixels per subset.
+        struct PartitionLists {
+            u8 count[5][64] = {};
+            u8 pixel[5][64][16] = {};
+            u8 subset[2][64][16] = {};
+        };
+        constexpr PartitionLists partition_lists = [] {
+            PartitionLists t;
+            for(u32 s = 0; s < 64; ++s) {
+                for(u32 i = 0; i < 16; ++i) {
+                    const u32 r2 = (static_cast<u32>(partitions2[s]) >> i) & 1u;
+                    const u32 r3 = ((static_cast<u32>(partitions3[0][s]) >> i) & 1u) != 0 ? 1u : (((static_cast<u32>(partitions3[1][s]) >> i) & 1u) != 0 ? 2u : 0u);
+                    t.subset[0][s][i] = static_cast<u8>(r2);
+                    t.subset[1][s][i] = static_cast<u8>(r3);
+                    t.pixel[r2][s][t.count[r2][s]++] = static_cast<u8>(i);
+                    t.pixel[2 + r3][s][t.count[2 + r3][s]++] = static_cast<u8>(i);
+                }
             }
             return t;
         }();
@@ -343,12 +398,12 @@ namespace slop::detail::bc7 {
             [[nodiscard]] static auto bit(const I& v, u32 i) -> BI { return (v & I(static_cast<i32>(1u << i))) != I(0); }
             // 2^e for 0 <= e <= 30, from the exponent bits of a float (no variable shifts: SSE4.2 has none).
             [[nodiscard]] static auto pow2(const I& e) -> I { return to_i(xsimd::bitwise_cast<f32>((e + I(127)) << 23)); }
-            [[nodiscard]] static auto select_bi(const BI& m, const BI& a, const BI& b) -> BI { return (m & a) | (~m & b); }
 
             static constexpr bool madd512 = std::is_base_of_v<xsimd::avx512bw, Arch>;
             static constexpr bool madd256 = std::is_base_of_v<xsimd::avx2, Arch>;
             static constexpr bool madd128 = std::is_base_of_v<xsimd::sse4_1, Arch>;
-            static constexpr bool vnni = std::is_base_of_v<xsimd::avx512vnni<xsimd::avx512bw>, Arch>;
+            static constexpr bool vnni512 = std::is_base_of_v<xsimd::avx512vnni<xsimd::avx512bw>, Arch>;
+            static constexpr bool vnni256 = std::is_base_of_v<xsimd::avxvnni, Arch>;  // AVX-VNNI (VEX), on AVX2
             static constexpr bool has_madd = madd512 || madd256 || madd128;
             // a.lo * b.lo + a.hi * b.hi in every lane, the 16-bit halves of a 32-bit lane being signed (pmaddwd).
             [[nodiscard]] static auto madd16(const I& a, const I& b) -> I {
@@ -368,11 +423,16 @@ namespace slop::detail::bc7 {
                     return (((a << 16) >> 16) * ((b << 16) >> 16)) + ((a >> 16) * (b >> 16));
                 }
             }
-            // acc + madd16(a, b): one vpdpwssd with AVX-512 VNNI.
+            // acc + madd16(a, b), wrapping: one vpdpwssd with AVX-512 VNNI or AVX-VNNI (which does not saturate, so
+            // gives the same bits).
             [[nodiscard]] static auto madd16_add(const I& acc, const I& a, const I& b) -> I {
-                if constexpr(vnni) {
+                if constexpr(vnni512) {
 #if XSIMD_WITH_AVX512VNNI_AVX512BW
                     return I(_mm512_dpwssd_epi32(acc, a, b));
+#endif
+                } else if constexpr(vnni256) {
+#if XSIMD_WITH_AVXVNNI
+                    return I(_mm256_dpwssd_avx_epi32(acc, a, b));
 #endif
                 } else {
                     return acc + madd16(a, b);
@@ -380,6 +440,35 @@ namespace slop::detail::bc7 {
             }
             // The 16-bit halves lo and hi of a 32-bit lane (each kept modulo 2^16).
             [[nodiscard]] static auto pair16(const I& lo, const I& hi) -> I { return (lo & I(0xFFFF)) | (hi << 16); }
+            [[nodiscard]] static constexpr auto pair_of(i32 lo, i32 hi) -> i32 { return static_cast<i32>((static_cast<u32>(lo) & 0xFFFFu) | (static_cast<u32>(hi) << 16)); }
+            // table[idx] per lane for a table of 64 entries (idx in [0, 64)): two vpermt2d and a blend on bit 5 of
+            // the index with AVX-512, in place of a gather.
+            template<class T>
+            [[nodiscard]] static auto lookup64(const T (&table)[64], const I& idx) -> xsimd::batch<T, Arch> {
+                static_assert(sizeof(T) == 4);
+                if constexpr(madd512) {
+#if XSIMD_WITH_AVX512BW
+                    const auto* t = reinterpret_cast<const i32*>(table);
+                    const __m512i lo = _mm512_permutex2var_epi32(_mm512_loadu_si512(t), idx, _mm512_loadu_si512(t + 16));
+                    const __m512i hi = _mm512_permutex2var_epi32(_mm512_loadu_si512(t + 32), idx, _mm512_loadu_si512(t + 48));
+                    return xsimd::bitwise_cast<T>(I(_mm512_mask_blend_epi32(_mm512_test_epi32_mask(idx, _mm512_set1_epi32(32)), lo, hi)));
+#endif
+                } else {
+                    return xsimd::batch<T, Arch>::gather(table, idx);
+                }
+            }
+            // The halves added, subtracted, multiplied (the low 16 bits of each product) and shifted right (signed),
+            // each on its own (vpaddw, vpsubw, vpmullw, vpsraw).
+            [[nodiscard]] static auto add16(const I& a, const I& b) -> I { return xsimd::bitwise_cast<i32>(xsimd::bitwise_cast<i16>(a) + xsimd::bitwise_cast<i16>(b)); }
+            [[nodiscard]] static auto sub16(const I& a, const I& b) -> I { return xsimd::bitwise_cast<i32>(xsimd::bitwise_cast<i16>(a) - xsimd::bitwise_cast<i16>(b)); }
+            [[nodiscard]] static auto mul16(const I& a, const I& b) -> I { return xsimd::bitwise_cast<i32>(xsimd::bitwise_cast<i16>(a) * xsimd::bitwise_cast<i16>(b)); }
+            template<i32 n>
+            [[nodiscard]] static auto sra16(const I& a) -> I { return xsimd::bitwise_cast<i32>(xsimd::bitwise_cast<i16>(a) >> n); }
+            // Palette entries of both halves of a pair at once: the decoder's ((64 - w) a + w b + 32) >> 6 is
+            // a + ((w (b - a) + 32) >> 6), as 64 a is a multiple of 64 (with a, b < 256 every half stays below 2^15).
+            [[nodiscard]] static auto entry16(const I& a, const I& span, i32 weight) -> I {
+                return add16(a, sra16<6>(add16(mul16(span, I(pair_of(weight, weight))), I(pair_of(32, 32)))));
+            }
 
             // Sums of 16 values in the scalar encoder's pairwise order.
             [[nodiscard]] static auto sum16(const F (&v)[16]) -> F {
@@ -470,13 +559,15 @@ namespace slop::detail::bc7 {
             I px[16];    // the pixels as loaded
             F alpha255[16];  // per pixel: the alpha error of modes 0-3, w_a (255 - a)^2
             // The exact integer judge (KernelParams::integer_weights), per pixel: the 16-bit pairs of -2 w x for R and
-            // G, for B (alpha 0) and for B and A, and the sums of w x^2 over RGB and over RGBA.
-            I ix_rg[16];
-            I ix_b[16];
-            I ix_ba[16];
+            // B, for G (alpha 0) and for G and A, and the sums of w x^2 over RGB and over RGBA. The pairs are the
+            // pixel's bytes 0, 2 and 1, 3 (a mask, a shift and a mask), and the palettes pair their channels likewise.
+            I ix_rb[16];
+            I ix_g[16];
+            I ix_ga[16];
             I icx3[16];
             I icx4[16];
             I iwx[4][16];  // -2 w x per channel
+            I ia255[16];   // alpha255 as integers
             BI opaque;
             I channel_mask;  // 7, or 15 when alpha varies
             F w[4];
@@ -489,6 +580,7 @@ namespace slop::detail::bc7 {
                 for(u32 l = 0; l < W; ++l) { id[l] = ids[l < count ? l : count - 1]; }
                 real = (1u << count) - 1u;
                 for(u32 c = 0; c < 4; ++c) { w[c] = F(p.w[c]); }
+                for(PartLanes& pl : lanes_cache) { pl.part = I(-1); }
                 load_pixels();
             }
 
@@ -521,21 +613,30 @@ namespace slop::detail::bc7 {
                 for(u32 l = 0; l < W; ++l) { t[l] = st[id[l]].channels == 4 ? 15 : 7; }
                 channel_mask = I::load_aligned(t);
                 if(p.integer_weights) {
+                    // In 16-bit halves (|-2 w x| <= 8160, w x <= 4080): -2 w x by one vpmullw per pair, sum w x^2 by
+                    // pmaddwd of the pair and its weighted copy.
+                    const I m2_rb(V::pair_of(-2 * p.iw[0], -2 * p.iw[2]));
+                    const I m2_ga(V::pair_of(-2 * p.iw[1], -2 * p.iw[3]));
+                    const I w_rb(V::pair_of(p.iw[0], p.iw[2]));
+                    const I w_g(V::pair_of(p.iw[1], 0));
+                    const I w_ga(V::pair_of(p.iw[1], p.iw[3]));
                     for(u32 i = 0; i < 16; ++i) {
-                        I v[4];
-                        I wx[4];
-                        I cx(0);
-                        for(u32 c = 0; c < 4; ++c) {
-                            v[c] = (px[i] >> static_cast<i32>(8 * c)) & I(0xFF);
-                            wx[c] = v[c] * I(-2 * p.iw[c]);
-                            if(c < 3) { cx = cx + (v[c] * v[c] * I(p.iw[c])); }
-                        }
-                        for(u32 c = 0; c < 4; ++c) { iwx[c][i] = wx[c]; }
-                        ix_rg[i] = V::pair16(wx[0], wx[1]);
-                        ix_b[i] = V::pair16(wx[2], I(0));
-                        ix_ba[i] = V::pair16(wx[2], wx[3]);
-                        icx3[i] = cx;
-                        icx4[i] = cx + (v[3] * v[3] * I(p.iw[3]));
+                        const I rb = px[i] & I(0x00FF00FF);
+                        const I ga = (px[i] >> 8) & I(0x00FF00FF);
+                        const I xrb = V::mul16(rb, m2_rb);
+                        const I xga = V::mul16(ga, m2_ga);
+                        ix_rb[i] = xrb;
+                        ix_ga[i] = xga;
+                        ix_g[i] = xga & I(0xFFFF);
+                        iwx[0][i] = (xrb << 16) >> 16;
+                        iwx[1][i] = (xga << 16) >> 16;
+                        iwx[2][i] = xrb >> 16;
+                        iwx[3][i] = xga >> 16;
+                        const I crb = V::madd16(rb, V::mul16(rb, w_rb));
+                        icx3[i] = crb + V::madd16(ga, V::mul16(ga, w_g));
+                        icx4[i] = crb + V::madd16(ga, V::mul16(ga, w_ga));
+                        const I d = I(255) - ((px[i] >> 24) & I(0xFF));
+                        ia255[i] = I(p.iw[3]) * (d * d);
                     }
                 }
             }
@@ -695,6 +796,14 @@ namespace slop::detail::bc7 {
                 for(u32 i = 0; i < 8; ++i) { out = out | (v[(8 * h) + i] << static_cast<i32>(4 * i)); }
                 return out;
             }
+            // at[anchor] per lane, for an anchor of the table anchor_values[K] holds the values of.
+            template<u32 K>
+            [[nodiscard]] static auto at_anchor(const I& anchor, const I (&at)[16]) -> I {
+                constexpr Distinct d = anchor_values[K];
+                I v = at[d.value[0]];
+                for(u32 j = 1; j < d.count; ++j) { v = xsimd::select(anchor == I(static_cast<i32>(d.value[j])), at[d.value[j]], v); }
+                return v;
+            }
             // v[c] for a channel c per lane.
             [[nodiscard]] static auto pick_f(const I& c, const F& v0, const F& v1, const F& v2, const F& v3) -> F {
                 return xsimd::select(to_bf(c == I(0)), v0, xsimd::select(to_bf(c == I(1)), v1, xsimd::select(to_bf(c == I(2)), v2, v3)));
@@ -704,10 +813,61 @@ namespace slop::detail::bc7 {
             static void masks_of(const I& part, I& one, I& two) {
                 one = I(0);
                 two = I(0);
-                if constexpr(NS == 2) { one = I::gather(partition_table.one[0], part); }
-                if constexpr(NS == 3) {
-                    one = I::gather(partition_table.one[1], part);
-                    two = I::gather(partition_table.two, part);
+                if constexpr(NS >= 2) {
+                    const I word = V::lookup64(partition_table.words[NS - 2], part);
+                    one = word & I(0xFFFF);
+                    if constexpr(NS == 3) { two = (word >> 16) & I(0xFFFF); }
+                }
+            }
+            // A partition's lanes: subset 1's pixels and subset 2's, their anchors, and per index word the nibbles of
+            // subset 1's pixels and of subset 2's (0xF each).
+            struct PartLanes {
+                I part;
+                I one;
+                I two;
+                I anchor1;
+                I anchor2;
+                I nib1[2];
+                I nib2[2];
+            };
+            template<u32 NS>
+            [[nodiscard]] static auto part_lanes(const I& part) -> PartLanes {
+                static_assert(NS >= 2);
+                PartLanes pl;
+                pl.part = part;
+                masks_of<NS>(part, pl.one, pl.two);
+                if constexpr(NS == 2) {
+                    pl.anchor1 = V::lookup64(partition_table.words[0], part) >> 16;
+                    pl.anchor2 = I(0);
+                } else {
+                    const I a = V::lookup64(partition_table.anchors3, part);
+                    pl.anchor1 = a & I(0xFF);
+                    pl.anchor2 = a >> 8;
+                }
+                for(u32 h = 0; h < 2; ++h) {
+                    pl.nib1[h] = V::lookup64(partition_table.nibbles[NS - 2][h], part);
+                    pl.nib2[h] = NS == 3 ? V::lookup64(partition_table.nibbles[2][h], part) : I(0);
+                }
+                return pl;
+            }
+            // part_lanes, kept while the lanes' partitions stay (a fit's candidates share theirs, as do a refine's
+            // and a climb's).
+            mutable PartLanes lanes_cache[2];
+            template<u32 NS>
+            [[nodiscard]] auto lanes_of(const I& part) const -> const PartLanes& {
+                PartLanes& pl = lanes_cache[NS - 2];
+                if(!xsimd::all(pl.part == part)) { pl = part_lanes<NS>(part); }
+                return pl;
+            }
+            // masks_of through lanes_of.
+            template<u32 NS>
+            void masks_kept(const I& part, I& one, I& two) const {
+                one = I(0);
+                two = I(0);
+                if constexpr(NS >= 2) {
+                    const PartLanes& pl = lanes_of<NS>(part);
+                    one = pl.one;
+                    two = pl.two;
                 }
             }
             static void member_lanes(const I& members, F (&in)[16]) {
@@ -791,61 +951,74 @@ namespace slop::detail::bc7 {
                 }
             }
 
-            // An entry of the palette in integers: ((64 - weight) a + weight b + 32) >> 6.
-            [[nodiscard]] static auto entry_i(const I& a, const I& b, i32 weight) -> I { return (((a * I(64 - weight)) + (b * I(weight))) + I(32)) >> 6; }
+            // decoded<M> for the modes whose alpha field is as wide as the colour fields (or absent: modes 0-3, 6, 7),
+            // as 16-bit pairs: R and B, G and A (A 0 without alpha). The bytes of q pair up by a mask (fields 0, 2)
+            // and a shift and a mask (fields 1, 3); the widening shifts then act on both halves at once, the mask
+            // clearing what the right shift brings down from the high half.
+            template<u32 M>
+            static void decoded_pairs(const Cand& c, I (&rb)[6], I (&ga)[6]) {
+                constexpr Mode m = modes[M];
+                static_assert(m.alpha_bits == 0 || m.alpha_bits == m.color_bits);
+                constexpr u32 hp = m.pbits == PBits::None ? 0u : 1u;
+                constexpr i32 nb = static_cast<i32>(m.color_bits + hp);
+                const I bytes(0x00FF00FF);
+                for(u32 e = 0; e < 2u * m.subsets; ++e) {
+                    const I pb = hp != 0 ? ((c.meta >> static_cast<i32>(meta_p + e)) & I(1)) * I(0x10001) : I(0);
+                    const auto widen = [&](const I& q) {
+                        const I code = hp != 0 ? ((q << 1) | pb) : q;
+                        return ((code << (8 - nb)) | (code >> ((2 * nb) - 8))) & bytes;
+                    };
+                    rb[e] = widen(c.q[e] & bytes);
+                    ga[e] = widen((c.q[e] >> 8) & bytes);
+                    if constexpr(m.alpha_bits == 0) { ga[e] = ga[e] & I(0xFFFF); }
+                }
+            }
 
-            // nearest_joint with integer weights (KernelParams::integer_weights), exactly: an entry's error e is an
-            // integer below 2^24, which is the float the float loop computes in any order. Written out,
+            // nearest_joint with integer weights (KernelParams::integer_weights), exactly, with the errors (extra
+            // included) as integers: an entry's error e is an integer below 2^24, which is the float the float loop
+            // computes in any order. Written out,
             // e = sum w p^2 - 2 sum w p x + sum w x^2; per entry the constant 16 sum w p^2 + k, plus two madd16 of
             // the pairs (16 p) and (-2 w x), gives 16 (e - sum w x^2) + k, whose least value is the least error at its
-            // first entry: the strict-less loop's. With alpha (the lanes of `alpha`): alpha inside the choice.
+            // first entry: the strict-less loop's. With alpha (the lanes of `alpha`): alpha inside the choice. The
+            // palette comes as pairs (R, B) and (G, A); the constant is two more madd16, (16 p) by (w p), onto k.
             template<u32 M>
-            void nearest_joint_int(const I (&d)[6][4], const BF (&m1)[16], const BF (&m2)[16], const BI& alpha, const F (&extra)[16], F (&lowest)[16], I (&at)[16]) const {
+            void nearest_joint_int(const I (&erb)[24], const I (&ega)[24], const BI (&in1)[16], const BI (&in2)[16], const BI& alpha, const I (&extra)[16], I (&lowest)[16], I (&at)[16]) const {
                 constexpr Mode m = modes[M];
                 constexpr u32 NS = m.subsets;
                 constexpr u32 E = 1u << m.index_bits;
                 constexpr bool has_alpha = m.alpha_bits != 0;
                 const bool any_alpha = has_alpha && xsimd::any(alpha);
-                const I w3 = any_alpha ? xsimd::select(alpha, I(p.iw[3]), I(0)) : I(0);
-                I prg[NS * E];
-                I pba[NS * E];
+                const I w_rb(V::pair_of(p.iw[0], p.iw[2]));
+                const I w_ga = any_alpha ? xsimd::select(alpha, I(V::pair_of(p.iw[1], p.iw[3])), I(V::pair_of(p.iw[1], 0))) : I(V::pair_of(p.iw[1], 0));
+                I prb[NS * E];
+                I pga[NS * E];
                 I pc[NS * E];
-                for(u32 r = 0; r < NS; ++r) {
-                    for(u32 k = 0; k < E; ++k) {
-                        const i32 wk = weight_table[m.index_bits][k];
-                        I e[4];
-                        for(u32 c = 0; c < 3; ++c) { e[c] = entry_i(d[2 * r][c], d[(2 * r) + 1][c], wk); }
-                        e[3] = has_alpha ? entry_i(d[2 * r][3], d[(2 * r) + 1][3], wk) : I(0);
-                        I c2 = ((e[0] * e[0] * I(p.iw[0])) + (e[1] * e[1] * I(p.iw[1]))) + (e[2] * e[2] * I(p.iw[2]));
-                        if(any_alpha) { c2 = c2 + (e[3] * e[3] * w3); }
-                        prg[(r * E) + k] = V::pair16(e[0] << 4, e[1] << 4);
-                        pba[(r * E) + k] = V::pair16(e[2] << 4, e[3] << 4);
-                        pc[(r * E) + k] = (c2 << 4) | I(static_cast<i32>(k));
-                    }
+                for(u32 j = 0; j < NS * E; ++j) {
+                    prb[j] = erb[j] << 4;
+                    pga[j] = ega[j] << 4;
+                    pc[j] = V::madd16_add(V::madd16_add(I(static_cast<i32>(j % E)), prb[j], V::mul16(erb[j], w_rb)), pga[j], V::mul16(ega[j], w_ga));
                 }
                 for(u32 i = 0; i < 16; ++i) {
-                    const I xba = any_alpha ? xsimd::select(alpha, ix_ba[i], ix_b[i]) : ix_b[i];
+                    const I xga = any_alpha ? xsimd::select(alpha, ix_ga[i], ix_g[i]) : ix_g[i];
                     I low(std::numeric_limits<i32>::max());
                     for(u32 k = 0; k < E; ++k) {
-                        I a = prg[k];
-                        I b = pba[k];
+                        I a = prb[k];
+                        I b = pga[k];
                         I c = pc[k];
                         if constexpr(NS >= 2) {
-                            const BI in1 = to_bi(m1[i]);
-                            a = xsimd::select(in1, prg[E + k], a);
-                            b = xsimd::select(in1, pba[E + k], b);
-                            c = xsimd::select(in1, pc[E + k], c);
+                            a = xsimd::select(in1[i], prb[E + k], a);
+                            b = xsimd::select(in1[i], pga[E + k], b);
+                            c = xsimd::select(in1[i], pc[E + k], c);
                         }
                         if constexpr(NS >= 3) {
-                            const BI in2 = to_bi(m2[i]);
-                            a = xsimd::select(in2, prg[(2 * E) + k], a);
-                            b = xsimd::select(in2, pba[(2 * E) + k], b);
-                            c = xsimd::select(in2, pc[(2 * E) + k], c);
+                            a = xsimd::select(in2[i], prb[(2 * E) + k], a);
+                            b = xsimd::select(in2[i], pga[(2 * E) + k], b);
+                            c = xsimd::select(in2[i], pc[(2 * E) + k], c);
                         }
-                        low = xsimd::min(low, V::madd16_add(V::madd16_add(c, a, ix_rg[i]), b, xba));
+                        low = xsimd::min(low, V::madd16_add(V::madd16_add(c, a, ix_rb[i]), b, xga));
                     }
                     const I cx = any_alpha ? xsimd::select(alpha, icx4[i], icx3[i]) : icx3[i];
-                    lowest[i] = to_f((low >> 4) + cx) + extra[i];
+                    lowest[i] = ((low >> 4) + cx) + extra[i];
                     at[i] = low & I(15);
                 }
             }
@@ -871,114 +1044,164 @@ namespace slop::detail::bc7 {
                 constexpr u32 E = 1u << m.index_bits;
                 constexpr i32 top = static_cast<i32>(E) - 1;
                 constexpr u32 channels = m.alpha_bits != 0 ? 4u : 3u;
-                I d[6][4];
-                decoded<M>(c, d);
+                I drb[6];
+                I dga[6];
+                decoded_pairs<M>(c, drb, dga);
                 const I part = partition_of(c.meta);
-                I one;
-                I two;
-                masks_of<NS>(part, one, two);
+                const PartLanes* pl = nullptr;
+                I one(0);
+                I two(0);
+                if constexpr(NS >= 2) {
+                    pl = &lanes_of<NS>(part);
+                    one = pl->one;
+                    two = pl->two;
+                }
                 // The palette's alpha depends on the entry only when some subset's two alpha endpoints differ (and
                 // counts only when its weight is not 0).
                 BI alpha(false);
                 if constexpr(m.alpha_bits != 0) {
                     if(p.w[3] != 0.0f) {
-                        for(u32 r = 0; r < NS; ++r) { alpha = alpha | (d[2 * r][3] != d[(2 * r) + 1][3]); }
+                        for(u32 r = 0; r < NS; ++r) { alpha = alpha | ((dga[2 * r] >> 16) != (dga[(2 * r) + 1] >> 16)); }
+                    }
+                }
+                // The palette, as pairs: entry k of subset r at r E + k (every value an integer below 256, which the
+                // float judge's palette holds exactly).
+                I erb[24];
+                I ega[24];
+                for(u32 r = 0; r < NS; ++r) {
+                    const I span_rb = V::sub16(drb[(2 * r) + 1], drb[2 * r]);
+                    const I span_ga = V::sub16(dga[(2 * r) + 1], dga[2 * r]);
+                    for(u32 k = 0; k < E; ++k) {
+                        erb[(r * E) + k] = V::entry16(drb[2 * r], span_rb, weight_table[m.index_bits][k]);
+                        ega[(r * E) + k] = V::entry16(dga[2 * r], span_ga, weight_table[m.index_bits][k]);
                     }
                 }
                 const bool exact = p.integer_weights && V::has_madd;
-                F pal[4][NS * E];
-                if(!exact) {
-                    for(u32 r = 0; r < NS; ++r) {
-                        for(u32 ch = 0; ch < channels; ++ch) {
-                            const F a = to_f(d[2 * r][ch]);
-                            const F b = to_f(d[(2 * r) + 1][ch]);
-                            for(u32 k = 0; k < E; ++k) { pal[ch][(r * E) + k] = entry(a, b, weight_table[m.index_bits][k]); }
-                        }
-                    }
+                BI in1[16];
+                BI in2[16];
+                for(u32 i = 0; i < 16; ++i) {
+                    in1[i] = NS >= 2 ? bit(one, i) : BI(false);
+                    in2[i] = NS >= 3 ? bit(two, i) : BI(false);
                 }
-                F extra[16];
-                if constexpr(m.alpha_bits == 0) {
-                    for(u32 i = 0; i < 16; ++i) { extra[i] = alpha255[i]; }
-                } else {
-                    const F w3 = xsimd::select(to_bf(alpha), F(0.0f), w[3]);
-                    F a[3];
-                    for(u32 r = 0; r < NS; ++r) { a[r] = to_f(d[2 * r][3]); }
-                    for(u32 i = 0; i < 16; ++i) {
-                        F v = a[0];
-                        if constexpr(NS >= 2) { v = xsimd::select(to_bf(bit(one, i)), a[1], v); }
-                        if constexpr(NS >= 3) { v = xsimd::select(to_bf(bit(two, i)), a[2], v); }
-                        const F diff = v - x[3][i];
-                        extra[i] = w3 * (diff * diff);
-                    }
-                }
+                // Each pixel's error and nearest entry: integers in the exact judge (each pixel's error, and every
+                // sum of them, below 2^24, so the floats' sums are these), floats in the other.
+                I ilowest[16];
                 F lowest[16];
                 I at[16];
                 if(exact) {
-                    BF m1[16];
-                    BF m2[16];
-                    for(u32 i = 0; i < 16; ++i) {
-                        m1[i] = NS >= 2 ? to_bf(bit(one, i)) : BF(false);
-                        m2[i] = NS >= 3 ? to_bf(bit(two, i)) : BF(false);
+                    I extra[16];
+                    if constexpr(m.alpha_bits == 0) {
+                        for(u32 i = 0; i < 16; ++i) { extra[i] = ia255[i]; }
+                    } else {
+                        const I w3 = xsimd::select(alpha, I(0), I(p.iw[3]));
+                        I a[3];
+                        for(u32 r = 0; r < NS; ++r) { a[r] = dga[2 * r] >> 16; }
+                        for(u32 i = 0; i < 16; ++i) {
+                            I v = a[0];
+                            if constexpr(NS >= 2) { v = xsimd::select(in1[i], a[1], v); }
+                            if constexpr(NS >= 3) { v = xsimd::select(in2[i], a[2], v); }
+                            const I diff = v - ((px[i] >> 24) & I(0xFF));
+                            extra[i] = w3 * (diff * diff);
+                        }
                     }
-                    nearest_joint_int<M>(d, m1, m2, alpha, extra, lowest, at);
-                } else if constexpr(m.alpha_bits != 0) {
-                    if(xsimd::any(alpha)) {
-                        nearest_joint<M, true>(pal, one, two, alpha, extra, lowest, at);
+                    nearest_joint_int<M>(erb, ega, in1, in2, alpha, extra, ilowest, at);
+                } else {
+                    // The palette, in floats (every value an integer below 256, held exactly).
+                    F pal[4][NS * E];
+                    for(u32 j = 0; j < NS * E; ++j) {
+                        pal[0][j] = to_f(erb[j] & I(0xFFFF));
+                        pal[1][j] = to_f(ega[j] & I(0xFFFF));
+                        pal[2][j] = to_f(erb[j] >> 16);
+                        if constexpr(channels == 4) { pal[3][j] = to_f(ega[j] >> 16); }
+                    }
+                    F extra[16];
+                    if constexpr(m.alpha_bits == 0) {
+                        for(u32 i = 0; i < 16; ++i) { extra[i] = alpha255[i]; }
+                    } else {
+                        const F w3 = xsimd::select(to_bf(alpha), F(0.0f), w[3]);
+                        F a[3];
+                        for(u32 r = 0; r < NS; ++r) { a[r] = to_f(dga[2 * r] >> 16); }
+                        for(u32 i = 0; i < 16; ++i) {
+                            F v = a[0];
+                            if constexpr(NS >= 2) { v = xsimd::select(to_bf(in1[i]), a[1], v); }
+                            if constexpr(NS >= 3) { v = xsimd::select(to_bf(in2[i]), a[2], v); }
+                            const F diff = v - x[3][i];
+                            extra[i] = w3 * (diff * diff);
+                        }
+                    }
+                    if constexpr(m.alpha_bits != 0) {
+                        if(xsimd::any(alpha)) {
+                            nearest_joint<M, true>(pal, one, two, alpha, extra, lowest, at);
+                        } else {
+                            nearest_joint<M, false>(pal, one, two, alpha, extra, lowest, at);
+                        }
                     } else {
                         nearest_joint<M, false>(pal, one, two, alpha, extra, lowest, at);
                     }
-                } else {
-                    nearest_joint<M, false>(pal, one, two, alpha, extra, lowest, at);
                 }
                 Scored s;
                 s.c = c;
-                s.error = sum16(lowest);
                 for(u32 r = 0; r < 3; ++r) { s.sub[r] = F(0.0f); }
-                I index[16];
-                if constexpr(NS == 1) {
-                    s.sub[0] = s.error;
-                    const BI flip = at[0] > I(top / 2);
-                    for(u32 i = 0; i < 16; ++i) { index[i] = xsimd::select(flip, I(top) - at[i], at[i]); }
-                    swap_ends(s.c, 0, flip);
-                } else {
-                    for(u32 r = 0; r < NS; ++r) {
-                        F part_e[16];
+                if(exact) {
+                    I total = ilowest[0];
+                    for(u32 i = 1; i < 16; ++i) { total = total + ilowest[i]; }
+                    s.error = to_f(total);
+                    if constexpr(NS >= 2) {
+                        I sub1(0);
+                        I sub2(0);
                         for(u32 i = 0; i < 16; ++i) {
-                            const BI in1 = bit(one, i);
-                            const BI in2 = NS >= 3 ? bit(two, i) : BI(false);
-                            const BI member = r == 0 ? ~(in1 | in2) : (r == 1 ? in1 : in2);
-                            part_e[i] = xsimd::select(to_bf(member), lowest[i], F(0.0f));
+                            sub1 = sub1 + xsimd::select(in1[i], ilowest[i], I(0));
+                            if constexpr(NS >= 3) { sub2 = sub2 + xsimd::select(in2[i], ilowest[i], I(0)); }
                         }
-                        s.sub[r] = sum16(part_e);
+                        s.sub[0] = to_f((total - sub1) - sub2);
+                        s.sub[1] = to_f(sub1);
+                        if constexpr(NS >= 3) { s.sub[2] = to_f(sub2); }
                     }
-                    I anchor1;
-                    I anchor2(0);
-                    if constexpr(NS == 2) { anchor1 = I::gather(partition_table.anchor1[0], part); }
+                } else {
+                    s.error = sum16(lowest);
+                    if constexpr(NS >= 2) {
+                        for(u32 r = 0; r < NS; ++r) {
+                            F part_e[16];
+                            for(u32 i = 0; i < 16; ++i) {
+                                const BI member = r == 0 ? ~(in1[i] | in2[i]) : (r == 1 ? in1[i] : in2[i]);
+                                part_e[i] = xsimd::select(to_bf(member), lowest[i], F(0.0f));
+                            }
+                            s.sub[r] = sum16(part_e);
+                        }
+                    }
+                }
+                if constexpr(NS == 1) { s.sub[0] = s.error; }
+                // The indices, packed, then flipped where a subset's ends swap: top - k = top ^ k, by XOR with a
+                // nibble of `top` at each pixel of a swapped subset.
+                I packed[2] = {pack_nibbles(at, 0), pack_nibbles(at, 1)};
+                const I fill(top * 0x11111111);
+                const BI swap0 = at[0] > I(top / 2);
+                if constexpr(NS == 1) {
+                    const I flip = xsimd::select(swap0, fill, I(0));
+                    for(u32 h = 0; h < 2; ++h) { packed[h] = packed[h] ^ flip; }
+                    swap_ends(s.c, 0, swap0);
+                } else {
+                    BI swap1;
+                    BI swap2(false);
+                    if constexpr(NS == 2) { swap1 = at_anchor<0>(pl->anchor1, at) > I(top / 2); }
                     if constexpr(NS == 3) {
-                        anchor1 = I::gather(partition_table.anchor1[1], part);
-                        anchor2 = I::gather(partition_table.anchor2, part);
+                        swap1 = at_anchor<1>(pl->anchor1, at) > I(top / 2);
+                        swap2 = at_anchor<2>(pl->anchor2, at) > I(top / 2);
                     }
-                    I at1 = at[0];
-                    I at2 = at[0];
-                    for(u32 i = 1; i < 16; ++i) {
-                        at1 = xsimd::select(anchor1 == I(static_cast<i32>(i)), at[i], at1);
-                        if constexpr(NS == 3) { at2 = xsimd::select(anchor2 == I(static_cast<i32>(i)), at[i], at2); }
-                    }
-                    const BI swap0 = at[0] > I(top / 2);
-                    const BI swap1 = at1 > I(top / 2);
-                    const BI swap2 = NS == 3 ? at2 > I(top / 2) : BI(false);
-                    for(u32 i = 0; i < 16; ++i) {
-                        const BI in1 = bit(one, i);
-                        BI flip = V::select_bi(in1, swap1, swap0);
-                        if constexpr(NS == 3) { flip = V::select_bi(bit(two, i), swap2, flip); }
-                        index[i] = xsimd::select(flip, I(top) - at[i], at[i]);
+                    const I f0 = xsimd::select(swap0, fill, I(0));
+                    const I f1 = xsimd::select(swap1, fill, I(0));
+                    const I f2 = xsimd::select(swap2, fill, I(0));
+                    for(u32 h = 0; h < 2; ++h) {
+                        I flip = f0 ^ ((f0 ^ f1) & pl->nib1[h]);
+                        if constexpr(NS == 3) { flip = flip ^ ((f0 ^ f2) & pl->nib2[h]); }
+                        packed[h] = packed[h] ^ flip;
                     }
                     swap_ends(s.c, 0, swap0);
                     swap_ends(s.c, 1, swap1);
                     if constexpr(NS == 3) { swap_ends(s.c, 2, swap2); }
                 }
-                s.index[0] = pack_nibbles(index, 0);
-                s.index[1] = pack_nibbles(index, 1);
+                s.index[0] = packed[0];
+                s.index[1] = packed[1];
                 s.index2[0] = I(0);
                 s.index2[1] = I(0);
                 return s;
@@ -1000,10 +1223,12 @@ namespace slop::detail::bc7 {
                 const BF r1 = to_bf(rot == I(1));
                 const BF r2 = to_bf(rot == I(2));
                 const BF r3 = to_bf(rot == I(3));
+                const bool exact = p.integer_weights && V::has_madd;
+                I ilowest[16];
                 F lowest[16];
                 I at[16];
                 I at_s[16];
-                if(p.integer_weights && V::has_madd) {
+                if(exact) {
                     // The exact integer judge, as nearest_joint_int: the colour fields' error and the alpha field's,
                     // each 16 (e - sum w x^2) + k; their sum and the pixel's sum of w x^2 over RGBA is its error.
                     const BI i1 = to_bi(r1);
@@ -1013,38 +1238,44 @@ namespace slop::detail::bc7 {
                     const I iw1 = xsimd::select(i2, I(p.iw[3]), I(p.iw[1]));
                     const I iw2 = xsimd::select(i3, I(p.iw[3]), I(p.iw[2]));
                     const I iws = xsimd::select(i1, I(p.iw[0]), xsimd::select(i2, I(p.iw[1]), xsimd::select(i3, I(p.iw[2]), I(p.iw[3]))));
-                    I prg[EV];
-                    I pb[EV];
+                    // The palettes as 16-bit pairs (entry16): the colour fields 0 and 2 together, field 1 and the
+                    // alpha field each with a 0 half; the constants by madd16 onto k.
+                    const I a02 = V::pair16(d[0][0], d[0][2]);
+                    const I span02 = V::sub16(V::pair16(d[1][0], d[1][2]), a02);
+                    const I span1 = V::sub16(d[1][1], d[0][1]);
+                    const I span_s = V::sub16(d[1][3], d[0][3]);
+                    const I w02 = V::pair16(iw0, iw2);
+                    I p02[EV];
+                    I p1[EV];
                     I pcv[EV];
                     for(u32 k = 0; k < EV; ++k) {
                         const i32 wk = weight_table[BV][k];
-                        const I e0 = entry_i(d[0][0], d[1][0], wk);
-                        const I e1 = entry_i(d[0][1], d[1][1], wk);
-                        const I e2 = entry_i(d[0][2], d[1][2], wk);
-                        prg[k] = V::pair16(e0 << 4, e1 << 4);
-                        pb[k] = (e2 << 4) & I(0xFFFF);
-                        pcv[k] = ((((e0 * e0 * iw0) + (e1 * e1 * iw1)) + (e2 * e2 * iw2)) << 4) | I(static_cast<i32>(k));
+                        const I e02 = V::entry16(a02, span02, wk);
+                        const I e1 = V::entry16(d[0][1], span1, wk);
+                        p02[k] = e02 << 4;
+                        p1[k] = e1 << 4;
+                        pcv[k] = V::madd16_add(V::madd16_add(I(static_cast<i32>(k)), p02[k], V::mul16(e02, w02)), p1[k], V::mul16(e1, iw1));
                     }
                     I ps_i[ES];
                     I pcs[ES];
                     for(u32 k = 0; k < ES; ++k) {
-                        const I es = entry_i(d[0][3], d[1][3], weight_table[BS][k]);
-                        ps_i[k] = (es << 4) & I(0xFFFF);
-                        pcs[k] = ((es * es * iws) << 4) | I(static_cast<i32>(k));
+                        const I es = V::entry16(d[0][3], span_s, weight_table[BS][k]);
+                        ps_i[k] = es << 4;
+                        pcs[k] = V::madd16_add(I(static_cast<i32>(k)), ps_i[k], V::mul16(es, iws));
                     }
                     for(u32 i = 0; i < 16; ++i) {
                         const I x0 = xsimd::select(i1, iwx[3][i], iwx[0][i]);
                         const I x1 = xsimd::select(i2, iwx[3][i], iwx[1][i]);
                         const I x2 = xsimd::select(i3, iwx[3][i], iwx[2][i]);
                         const I xs = xsimd::select(i1, iwx[0][i], xsimd::select(i2, iwx[1][i], xsimd::select(i3, iwx[2][i], iwx[3][i])));
-                        const I xrg = V::pair16(x0, x1);
-                        const I xb = x2 & I(0xFFFF);
+                        const I x02 = V::pair16(x0, x2);
+                        const I x1v = x1 & I(0xFFFF);
                         const I xsv = xs & I(0xFFFF);
                         I low(std::numeric_limits<i32>::max());
-                        for(u32 k = 0; k < EV; ++k) { low = xsimd::min(low, V::madd16_add(V::madd16_add(pcv[k], prg[k], xrg), pb[k], xb)); }
+                        for(u32 k = 0; k < EV; ++k) { low = xsimd::min(low, V::madd16_add(V::madd16_add(pcv[k], p02[k], x02), p1[k], x1v)); }
                         I low_s(std::numeric_limits<i32>::max());
                         for(u32 k = 0; k < ES; ++k) { low_s = xsimd::min(low_s, V::madd16_add(pcs[k], ps_i[k], xsv)); }
-                        lowest[i] = to_f(((low >> 4) + (low_s >> 4)) + icx4[i]);
+                        ilowest[i] = ((low >> 4) + (low_s >> 4)) + icx4[i];
                         at[i] = low & I(15);
                         at_s[i] = low_s & I(15);
                     }
@@ -1097,22 +1328,25 @@ namespace slop::detail::bc7 {
                 }
                 Scored s;
                 s.c = c;
-                s.error = sum16(lowest);
+                if(exact) {
+                    I total = ilowest[0];
+                    for(u32 i = 1; i < 16; ++i) { total = total + ilowest[i]; }
+                    s.error = to_f(total);
+                } else {
+                    s.error = sum16(lowest);
+                }
                 s.sub[0] = s.error;
                 s.sub[1] = F(0.0f);
                 s.sub[2] = F(0.0f);
+                // Packed, then flipped by XOR (as evaluate_joint).
                 const BI swap_v = at[0] > I(top_v / 2);
                 const BI swap_s = at_s[0] > I(top_s / 2);
-                I index[16];
-                I index2[16];
-                for(u32 i = 0; i < 16; ++i) {
-                    index[i] = xsimd::select(swap_v, I(top_v) - at[i], at[i]);
-                    index2[i] = xsimd::select(swap_s, I(top_s) - at_s[i], at_s[i]);
+                const I flip_v = xsimd::select(swap_v, I(top_v * 0x11111111), I(0));
+                const I flip_s = xsimd::select(swap_s, I(top_s * 0x11111111), I(0));
+                for(u32 h = 0; h < 2; ++h) {
+                    s.index[h] = pack_nibbles(at, h) ^ flip_v;
+                    s.index2[h] = pack_nibbles(at_s, h) ^ flip_s;
                 }
-                s.index[0] = pack_nibbles(index, 0);
-                s.index[1] = pack_nibbles(index, 1);
-                s.index2[0] = pack_nibbles(index2, 0);
-                s.index2[1] = pack_nibbles(index2, 1);
                 const I colour(0x00FFFFFF);
                 const I alpha_field(static_cast<i32>(0xFF000000u));
                 const I q0 = c.q[0];
@@ -1414,7 +1648,7 @@ namespace slop::detail::bc7 {
                     constexpr u32 combos = one_colour_count[M];
                     I one;
                     I two;
-                    masks_of<NS>(partition_of(s.c.meta), one, two);
+                    masks_kept<NS>(partition_of(s.c.meta), one, two);
                     const I members[3] = {~(one | two) & I(0xFFFF), one, two};
                     Cand c = s.c;
                     BI any(false);
@@ -1557,7 +1791,7 @@ namespace slop::detail::bc7 {
                         }
                         I one;
                         I two;
-                        masks_of<NS>(partition_of(s.c.meta), one, two);
+                        masks_kept<NS>(partition_of(s.c.meta), one, two);
                         const I members[3] = {~(one | two) & I(0xFFFF), one, two};
                         F wk[16];
                         for(u32 i = 0; i < 16; ++i) { wk[i] = to_f(weight_lane<m.index_bits>(nibble(s.index, i))) * F(1.0f / 64.0f); }
@@ -1641,7 +1875,7 @@ namespace slop::detail::bc7 {
                 const auto subsets = [&] {
                     I one;
                     I two;
-                    masks_of<NS>(partition_of(c.meta), one, two);
+                    masks_kept<NS>(partition_of(c.meta), one, two);
                     for(u32 i = 0; i < 16; ++i) {
                         m1[i] = NS >= 2 ? to_bf(bit(one, i)) : BF(false);
                         m2[i] = NS >= 3 ? to_bf(bit(two, i)) : BF(false);
@@ -2011,23 +2245,17 @@ namespace slop::detail::bc7 {
                 F bits3;
             };
 
-            // One partition's estimate: the same partition s in every lane (uniform), or a partition per lane, which
-            // also gives the subsets' principal lines (when lines is not null).
-            template<u32 C, u32 NS, bool uniform>
-            [[nodiscard]] auto estimate(const EstimateBase<C>& e, u32 s, const I& part, Lines* lines) const -> Estimate {
+            // The subsets' principal lines of a partition per lane (estimate_partitions' lines; the ranking's
+            // estimates themselves are estimate_uniform's).
+            template<u32 C, u32 NS>
+            void estimate_lines(const EstimateBase<C>& e, const I& part, Lines& lines) const {
                 constexpr u32 K = EstimateBase<C>::K;
-                // Subset 1's pixels and subset 2's: the same partition in every lane (uniform), or one per lane.
+                // Subset 1's pixels and subset 2's, per lane.
                 I one(0);
                 I two(0);
                 F inv[NS];
-                if constexpr(uniform) {
-                    one = I(partition_table.one[NS - 2][s]);
-                    two = NS == 3 ? I(partition_table.two[s]) : I(0);
-                    for(u32 r = 0; r < NS; ++r) { inv[r] = F(partition_table.inv[NS - 2][r][s]); }
-                } else {
-                    masks_of<NS>(part, one, two);
-                    for(u32 r = 0; r < NS; ++r) { inv[r] = F::gather(partition_table.inv[NS - 2][r], part); }
-                }
+                masks_of<NS>(part, one, two);
+                for(u32 r = 0; r < NS; ++r) { inv[r] = V::lookup64(partition_table.inv[NS - 2][r], part); }
                 // The value of the subset that holds pixel i.
                 const auto pick = [&](u32 i, const F (&arr)[NS]) -> F {
                     F v = arr[0];
@@ -2054,6 +2282,115 @@ namespace slop::detail::bc7 {
                     sums[0][k] = rest;
                 }
                 // subset_axis per subset.
+                F dir[C][NS];
+                F off[NS];
+                F inv_norm[NS];
+                for(u32 r = 0; r < NS; ++r) {
+                    F mm[C][C];
+                    u32 k = C;
+                    for(u32 c = 0; c < C; ++c) {
+                        for(u32 d = c; d < C; ++d) {
+                            const F ee = sums[r][k++] - (sums[r][c] * (sums[r][d] * inv[r]));
+                            mm[c][d] = ee;
+                            mm[d][c] = ee;
+                        }
+                    }
+                    F trace(0.0f);
+                    for(u32 c = 0; c < C; ++c) { trace = trace + mm[c][c]; }
+                    F e1[C];
+                    for(u32 c = 0; c < C; ++c) {
+                        e1[c] = F(0.0f);
+                        for(u32 d = 0; d < C; ++d) { e1[c] = e1[c] + (mm[c][d] * e.start[d]); }
+                    }
+                    F e2[C];
+                    for(u32 c = 0; c < C; ++c) {
+                        e2[c] = F(0.0f);
+                        for(u32 d = 0; d < C; ++d) { e2[c] = e2[c] + (mm[c][d] * e1[d]); }
+                    }
+                    const F inv_trace = xsimd::select(trace > F(0.0f), F(1.0f) / trace, F(0.0f));
+                    F norm(0.0f);
+                    for(u32 c = 0; c < C; ++c) {
+                        e2[c] = e2[c] * inv_trace;
+                        norm = norm + (e2[c] * e2[c]);
+                    }
+                    const F inv_q = xsimd::select(norm > F(0.0f), F(1.0f) / norm, F(0.0f));
+                    F o(0.0f);
+                    for(u32 c = 0; c < C; ++c) {
+                        dir[c][r] = e2[c];
+                        o = o + ((sums[r][c] * inv[r]) * e2[c]);
+                    }
+                    off[r] = o;
+                    inv_norm[r] = inv_q;
+                }
+                // Each pixel's projection on its subset's axis, and the subsets' ranges.
+                F lo[NS];
+                F hi[NS];
+                for(u32 r = 0; r < NS; ++r) {
+                    lo[r] = F(f32_max);
+                    hi[r] = F(f32_lowest);
+                }
+                for(u32 i = 0; i < 16; ++i) {
+                    F pp(0.0f);
+                    for(u32 c = 0; c < C; ++c) { pp = pp + (e.v[c][i] * pick(i, dir[c])); }
+                    pp = pp - pick(i, off);
+                    const BF in1 = to_bf(bit(one, i));
+                    BF in0 = ~in1;
+                    lo[1] = xsimd::select(in1 & (pp < lo[1]), pp, lo[1]);
+                    hi[1] = xsimd::select(in1 & (pp > hi[1]), pp, hi[1]);
+                    if constexpr(NS == 3) {
+                        const BF in2 = to_bf(bit(two, i));
+                        in0 = in0 & ~in2;
+                        lo[2] = xsimd::select(in2 & (pp < lo[2]), pp, lo[2]);
+                        hi[2] = xsimd::select(in2 & (pp > hi[2]), pp, hi[2]);
+                    }
+                    lo[0] = xsimd::select(in0 & (pp < lo[0]), pp, lo[0]);
+                    hi[0] = xsimd::select(in0 & (pp > hi[0]), pp, hi[0]);
+                }
+                // The principal lines, in the block's values.
+                for(u32 r = 0; r < NS; ++r) {
+                    for(u32 c = 0; c < C; ++c) {
+                        const f32 inv_root = p.root_w[c] > 0.0f ? 1.0f / p.root_w[c] : 0.0f;
+                        const F mv = e.mean[c] + ((sums[r][c] * inv[r]) * F(inv_root));
+                        const F u = (dir[c][r] * inv_norm[r]) * F(inv_root);
+                        lines.l[r].a[c] = clamp_of(mv + (u * lo[r]), F(0.0f), F(255.0f));
+                        lines.l[r].b[c] = clamp_of(mv + (u * hi[r]), F(0.0f), F(255.0f));
+                    }
+                }
+            }
+
+            // One partition's estimate (estimate_partitions), partition s in every lane. It runs on the partition's
+            // pixel lists (partition_lists), not on per-pixel selects as estimate_lines does, with the same arithmetic
+            // in the same order:
+            //   - a subset's sums add its pixels' values in pixel order from +0, which is what the masked sums do (the
+            //     masked-out terms are +0, and a sum from +0 is never -0, so they change nothing);
+            //   - each subset's projections and range run over its own pixels in pixel order, the selects of the
+            //     masked loop for that subset;
+            //   - the snapping errors add in pixel order 0 .. 15, each pixel with its own subset's scale.
+            template<u32 C, u32 NS>
+            [[nodiscard]] auto estimate_uniform(const EstimateBase<C>& e, u32 s) const -> Estimate {
+                constexpr u32 K = EstimateBase<C>::K;
+                constexpr u32 first_list = NS == 2 ? 0u : 2u;
+                const u8 (&sub_of)[16] = partition_lists.subset[NS - 2][s];
+                F inv[NS];
+                for(u32 r = 0; r < NS; ++r) { inv[r] = F(partition_table.inv[NS - 2][r][s]); }
+                F sums[NS][K];
+                for(u32 r = 1; r < NS; ++r) {
+                    const u32 count = partition_lists.count[first_list + r][s];
+                    const u8* pixel = partition_lists.pixel[first_list + r][s];
+                    F a[K];
+                    for(u32 k = 0; k < K; ++k) { a[k] = F(0.0f); }
+                    for(u32 j = 0; j < count; ++j) {
+                        const u32 i = pixel[j];
+                        for(u32 k = 0; k < K; ++k) { a[k] = a[k] + e.v[k][i]; }
+                    }
+                    for(u32 k = 0; k < K; ++k) { sums[r][k] = a[k]; }
+                }
+                for(u32 k = 0; k < K; ++k) {
+                    F rest = e.total[k] - sums[1][k];
+                    if constexpr(NS == 3) { rest = rest - sums[2][k]; }
+                    sums[0][k] = rest;
+                }
+                // subset_axis per subset (as estimate).
                 F dir[C][NS];
                 F off[NS];
                 F inv_norm[NS];
@@ -2104,64 +2441,38 @@ namespace slop::detail::bc7 {
                 }
                 // Each pixel's projection on its subset's axis, and the subsets' ranges.
                 F t[16];
-                F lo[NS];
-                F hi[NS];
-                for(u32 r = 0; r < NS; ++r) {
-                    lo[r] = F(f32_max);
-                    hi[r] = F(f32_lowest);
-                }
-                for(u32 i = 0; i < 16; ++i) {
-                    F pp(0.0f);
-                    for(u32 c = 0; c < C; ++c) { pp = pp + (e.v[c][i] * pick(i, dir[c])); }
-                    pp = pp - pick(i, off);
-                    t[i] = pp;
-                    const BF in1 = to_bf(bit(one, i));
-                    BF in0 = ~in1;
-                    lo[1] = xsimd::select(in1 & (pp < lo[1]), pp, lo[1]);
-                    hi[1] = xsimd::select(in1 & (pp > hi[1]), pp, hi[1]);
-                    if constexpr(NS == 3) {
-                        const BF in2 = to_bf(bit(two, i));
-                        in0 = in0 & ~in2;
-                        lo[2] = xsimd::select(in2 & (pp < lo[2]), pp, lo[2]);
-                        hi[2] = xsimd::select(in2 & (pp > hi[2]), pp, hi[2]);
-                    }
-                    lo[0] = xsimd::select(in0 & (pp < lo[0]), pp, lo[0]);
-                    hi[0] = xsimd::select(in0 & (pp > hi[0]), pp, hi[0]);
-                }
-                if constexpr(!uniform) {
-                    if(lines != nullptr) {
-                        // The principal lines, in the block's values.
-                        for(u32 r = 0; r < NS; ++r) {
-                            for(u32 c = 0; c < C; ++c) {
-                                const f32 inv_root = p.root_w[c] > 0.0f ? 1.0f / p.root_w[c] : 0.0f;
-                                const F mv = e.mean[c] + ((sums[r][c] * inv[r]) * F(inv_root));
-                                const F u = (dir[c][r] * inv_norm[r]) * F(inv_root);
-                                lines->l[r].a[c] = clamp_of(mv + (u * lo[r]), F(0.0f), F(255.0f));
-                                lines->l[r].b[c] = clamp_of(mv + (u * hi[r]), F(0.0f), F(255.0f));
-                            }
-                        }
-                    }
-                } else {
-                    static_cast<void>(lines);
-                }
-                // The snapping error.
                 F scale[NS];
                 F base[NS];
                 F weight[NS];
                 for(u32 r = 0; r < NS; ++r) {
-                    const F range = hi[r] - lo[r];
+                    const u32 count = partition_lists.count[first_list + r][s];
+                    const u8* pixel = partition_lists.pixel[first_list + r][s];
+                    F lo(f32_max);
+                    F hi(f32_lowest);
+                    for(u32 j = 0; j < count; ++j) {
+                        const u32 i = pixel[j];
+                        F pp(0.0f);
+                        for(u32 c = 0; c < C; ++c) { pp = pp + (e.v[c][i] * dir[c][r]); }
+                        pp = pp - off[r];
+                        t[i] = pp;
+                        lo = xsimd::select(pp < lo, pp, lo);
+                        hi = xsimd::select(pp > hi, pp, hi);
+                    }
+                    // The snapping error's terms of the subset.
+                    const F range = hi - lo;
                     const F sc = xsimd::select(range > F(0.0f), F(3.0f) / range, F(0.0f));
                     const F step = range * F(1.0f / 3.0f);
                     scale[r] = sc;
-                    base[r] = lo[r] * sc;
+                    base[r] = lo * sc;
                     weight[r] = (step * step) * inv_norm[r];
                 }
                 F e4(0.0f);
                 F e8(0.0f);
                 for(u32 i = 0; i < 16; ++i) {
-                    const F f4 = (t[i] * pick(i, scale)) - pick(i, base);
+                    const u32 r = sub_of[i];
+                    const F f4 = (t[i] * scale[r]) - base[r];
                     const F f8 = f4 * F(7.0f / 3.0f);
-                    const F ww = pick(i, weight);
+                    const F ww = weight[r];
                     const F r4 = f4 - xsimd::floor(f4 + F(0.5f));
                     const F r8 = f8 - xsimd::floor(f8 + F(0.5f));
                     e4 = e4 + ((r4 * r4) * ww);
@@ -2178,7 +2489,7 @@ namespace slop::detail::bc7 {
                 EstimateBase<C> base;
                 estimate_base<C>(base, axis_v);
                 Lines l = zero_lines();
-                static_cast<void>(estimate<C, NS, false>(base, 0, part, &l));
+                estimate_lines<C, NS>(base, part, l);
                 for(u32 r = 0; r < NS; ++r) {
                     for(u32 c = C; c < 4; ++c) {
                         l.l[r].a[c] = x[c][0];
@@ -2188,18 +2499,13 @@ namespace slop::detail::bc7 {
                 return l;
             }
 
-            // A key into a block's lowest keys, kept in order (an insertion step per rank).
-            static void merge(I (&key)[ranks], F (&score)[ranks], I k, F sc, const BI& m) {
-                const BF mf = to_bf(m);
+            // A key into a block's lowest keys, kept in ascending order: each rank keeps the lower key and passes the
+            // higher on (the keys differ; no_key passes through and changes nothing).
+            static void insert(I (&key)[ranks], I k) {
                 for(u32 j = 0; j < ranks; ++j) {
-                    const BI less = m & (k < key[j]);
-                    const BF less_f = to_bf(less) & mf;
                     const I kj = key[j];
-                    const F sj = score[j];
-                    key[j] = xsimd::select(less, k, kj);
-                    score[j] = xsimd::select(less_f, sc, sj);
-                    k = xsimd::select(less, kj, k);
-                    sc = xsimd::select(less_f, sj, sc);
+                    key[j] = xsimd::min(kj, k);
+                    k = xsimd::max(kj, k);
                 }
             }
             [[nodiscard]] static auto key_of(const F& score, u32 s) -> I {
@@ -2457,7 +2763,6 @@ namespace slop::detail::bc7 {
                     typename G::template EstimateBase<C> base;
                     g.template estimate_base<C>(base, axis_v);
                     alignas(64) i32 t[W];
-                    alignas(64) f32 tf[W];
                     u32 first = nn;
                     for(u32 k = 0; k < W; ++k) {
                         const Partial& pa = st[g.id[k]].partial[NS - 2];
@@ -2470,49 +2775,33 @@ namespace slop::detail::bc7 {
                     const BI fresh = from < I(0);
                     const bool any_fresh = xsimd::any(fresh);
                     I key[2][ranks];
-                    F score[2][ranks];
                     for(u32 h = 0; h < 2; ++h) {
                         for(u32 r = 0; r < ranks; ++r) {
-                            for(u32 k = 0; k < W; ++k) {
-                                t[k] = st[g.id[k]].partial[NS - 2].key[h][r];
-                                tf[k] = st[g.id[k]].partial[NS - 2].score[h][r];
-                            }
+                            for(u32 k = 0; k < W; ++k) { t[k] = st[g.id[k]].partial[NS - 2].key[h][r]; }
                             key[h][r] = I::load_aligned(t);
-                            score[h][r] = F::load_aligned(tf);
                         }
                     }
                     I tkey[ranks];
-                    F tscore[ranks];
-                    for(u32 r = 0; r < ranks; ++r) {
-                        tkey[r] = I(no_key);
-                        tscore[r] = F(0.0f);
-                    }
+                    for(u32 r = 0; r < ranks; ++r) { tkey[r] = I(no_key); }
+                    // Each estimate is kept by partition; the keys go through the sorted lowest keys by min and max (the
+                    // keys differ, so that is the insertion merge() does), and the scores are read back by partition.
+                    alignas(64) f32 scores[2][64][W];
                     for(u32 s = first; s < nn; ++s) {
-                        const auto est = g.template estimate<C, NS, true>(base, s, I(0), nullptr);
+                        const auto est = g.template estimate_uniform<C, NS>(base, s);
+                        est.bits3.store_aligned(scores[0][s]);
+                        est.bits2.store_aligned(scores[1][s]);
                         const I k3 = G::key_of(est.bits3, s);
                         const I k2 = G::key_of(est.bits2, s);
                         const BI merge = ~fresh & (I(static_cast<i32>(s)) >= from);
-                        G::merge(key[0], score[0], k3, est.bits3, merge);
-                        G::merge(key[1], score[1], k2, est.bits2, merge);
-                        if(any_fresh) {
-                            if constexpr(sub == 0) {
-                                G::merge(tkey, tscore, k3, est.bits3, fresh);
-                            } else {
-                                G::merge(tkey, tscore, k2, est.bits2, fresh);
-                            }
-                        }
+                        G::insert(key[0], xsimd::select(merge, k3, I(no_key)));
+                        G::insert(key[1], xsimd::select(merge, k2, I(no_key)));
+                        if(any_fresh) { G::insert(tkey, xsimd::select(fresh, sub == 0 ? k3 : k2, I(no_key))); }
                     }
                     alignas(64) i32 kt[2][ranks][W];
-                    alignas(64) f32 st_[2][ranks][W];
                     alignas(64) i32 tk[ranks][W];
-                    alignas(64) f32 ts[ranks][W];
                     for(u32 r = 0; r < ranks; ++r) {
-                        for(u32 h = 0; h < 2; ++h) {
-                            key[h][r].store_aligned(kt[h][r]);
-                            score[h][r].store_aligned(st_[h][r]);
-                        }
+                        for(u32 h = 0; h < 2; ++h) { key[h][r].store_aligned(kt[h][r]); }
                         tkey[r].store_aligned(tk[r]);
-                        tscore[r].store_aligned(ts[r]);
                     }
                     xsimd::select(fresh, I(1), I(0)).store_aligned(t);
                     for(u32 k = 0; k < g.n; ++k) {
@@ -2521,17 +2810,37 @@ namespace slop::detail::bc7 {
                         rk.size = nn;
                         if(t[k] != 0) {
                             for(u32 r = 0; r < ranks; ++r) {
-                                rk.order[r] = static_cast<u8>(tk[r][k] & 63);
-                                rk.score[r] = ts[r][k];
+                                const i32 kk = tk[r][k];
+                                rk.order[r] = static_cast<u8>(kk & 63);
+                                rk.score[r] = kk == no_key ? 0.0f : scores[sub][kk & 63][k];
                             }
                             continue;
                         }
                         Partial& pa = s.partial[NS - 2];
+                        const u32 was = pa.estimated;
+                        f32 score[2][ranks];
+                        for(u32 h = 0; h < 2; ++h) {
+                            for(u32 r = 0; r < ranks; ++r) {
+                                const i32 kk = kt[h][r][k];
+                                const u32 part = static_cast<u32>(kk & 63);
+                                f32 v = 0.0f;
+                                if(kk != no_key) {
+                                    if(part >= was) {
+                                        v = scores[h][part][k];
+                                    } else {
+                                        for(u32 q = 0; q < ranks; ++q) {
+                                            if(pa.key[h][q] == kk) { v = pa.score[h][q]; }
+                                        }
+                                    }
+                                }
+                                score[h][r] = v;
+                            }
+                        }
                         pa.estimated = nn;
                         for(u32 h = 0; h < 2; ++h) {
                             for(u32 r = 0; r < ranks; ++r) {
                                 pa.key[h][r] = kt[h][r][k];
-                                pa.score[h][r] = st_[h][r][k];
+                                pa.score[h][r] = score[h][r];
                             }
                         }
                         for(u32 r = 0; r < ranks; ++r) {

@@ -292,9 +292,7 @@ namespace {
     auto encoders() -> std::vector<Encoder> {
         std::vector<Encoder> list = {{"scalar", Isa::Default, Encoder::Kind::Scalar}, {"entry", Isa::Default, Encoder::Kind::Entry}};
         for(const Isa isa : all_isas) {
-            // BC7 has no AVX-VNNI kernel of its own: AvxVnni runs the AVX2 kernel, so it is tested wherever AVX2 runs.
-            const bool runs = isa == Isa::AvxVnni ? isa_available(Isa::Avx2) : isa_available(isa);
-            if(runs) { list.push_back({isa_name(isa), isa, Encoder::Kind::Kernel}); }
+            if(isa_available(isa)) { list.push_back({isa_name(isa), isa, Encoder::Kind::Kernel}); }
         }
         return list;
     }
@@ -364,6 +362,51 @@ TEST_CASE("BC7: every kernel writes the scalar encoder's bytes, block by block")
                 std::snprintf(line, sizeof line, "%s, %s: %u blocks differ; first %u (kind %u): scalar mode %u error %.9g, kernel mode %u error %.9g",
                     encode.name.c_str(), config.name().c_str(), differing, first, first % 9, mode_of(want), want_error, mode_of(got), got_error);
                 FAIL_CHECK(line);
+            }
+        }
+    }
+}
+
+TEST_CASE("BC7: the exact judge's bounds hold: weights summing to 16 and blocks of 0 and 255, in every kernel") {
+    // The kernels' integer judge keeps -2 w x and w p in 16 bits and a block's error below 2^24: these weights sum to
+    // 16 (the most it takes), and blocks of 0 and 255 have the largest errors.
+    std::vector<Pixels> blocks = make_blocks(0xB0D5u, 90);
+    Lcg rng{0x255u};
+    for(u32 n = 0; n < 150; ++n) {
+        Pixels px{};
+        for(u32 i = 0; i < 16; ++i) {
+            const u32 x = i & 3u;
+            const u32 y = i >> 2;
+            std::array<int, 4> v{};
+            for(u32 c = 0; c < 4; ++c) {
+                switch(n % 3) {
+                case 0: v[c] = ((x + y) & 1u) != 0 ? 255 : 0; break;  // a checkerboard, every channel alike
+                case 1: v[c] = (((x >> (c & 1u)) + (y >> (c >> 1))) & 1u) != 0 ? 255 : 0; break;  // one per channel
+                default: v[c] = rng.range(0, 1) != 0 ? 255 : 0; break;  // each byte 0 or 255
+                }
+            }
+            if(n % 2 == 1 && n % 3 != 2) { v[3] = 255 - v[3]; }
+            px[i] = rgba(v[0], v[1], v[2], v[3]);
+        }
+        blocks.push_back(px);
+    }
+    const std::vector<u32> pixels = flatten(blocks);
+    const auto count = static_cast<u32>(blocks.size());
+    for(const std::array<f32, 4>& weights : {std::array<f32, 4>{5, 6, 4, 1}, std::array<f32, 4>{16, 0, 0, 0}, std::array<f32, 4>{0, 0, 0, 16}}) {
+        for(const Tier tier : all_tiers) {
+            const Bc7Params params{.tier = tier, .weights = weights};
+            std::vector<u8> expected(static_cast<std::size_t>(count) * 16);
+            bc7::encode_blocks_scalar(pixels.data(), count, params, expected.data());
+            for(const Encoder& encode : kernels()) {
+                std::vector<u8> out(static_cast<std::size_t>(count) * 16);
+                encode(pixels.data(), count, params, out.data());
+                u32 differing = 0;
+                for(u32 b = 0; b < count; ++b) { differing += std::equal(out.begin() + (b * 16), out.begin() + (b * 16) + 16, expected.begin() + (b * 16)) ? 0u : 1u; }
+                CAPTURE(encode.name);
+                CAPTURE(slop::tier_name(tier));
+                CAPTURE(weights[0]);
+                CAPTURE(weights[3]);
+                CHECK(differing == 0);
             }
         }
     }

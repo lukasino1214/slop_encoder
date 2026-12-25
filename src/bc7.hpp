@@ -103,13 +103,14 @@ namespace slop::detail {
 
         // The kernels (src/bc7_kernel_<isa>.cpp), each compiled for its instruction set. Calls of up to `chunk` blocks,
         // whose state a kernel keeps on the stack (about 1.5 KB a block, so about 190 KB; with the rest, a call takes up
-        // to about 290 KB with AVX-512, 250 KB with AVX2, 225 KB with SSE4.2; scalar: 104 KB). Fewer blocks would fill
+        // to about 295 KB with AVX-512, 250 KB with AVX2, 225 KB with SSE4.2; scalar: 104 KB). Fewer blocks would fill
         // fewer lanes: a step runs on the blocks that take it, W at a time (64 blocks: Production 9-18% slower). A kernel keeps the lowest kernel_ranks ranks of each partition
         // ranking: the tuning fits no more partitions per mode than that (bc7_kernel.hpp checks).
         inline constexpr u32 chunk = 128;
         inline constexpr u32 kernel_ranks = 8;
         void encode_bc7_blocks_sse42(const u32* pixels, u32 count, const KernelParams& params, u8* out);
         void encode_bc7_blocks_avx2(const u32* pixels, u32 count, const KernelParams& params, u8* out);
+        void encode_bc7_blocks_avxvnni(const u32* pixels, u32 count, const KernelParams& params, u8* out);
         void encode_bc7_blocks_avx512(const u32* pixels, u32 count, const KernelParams& params, u8* out);
         void encode_bc7_blocks_avx512vnni(const u32* pixels, u32 count, const KernelParams& params, u8* out);
         void encode_bc7_blocks_default(const u32* pixels, u32 count, const KernelParams& params, u8* out);

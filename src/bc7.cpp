@@ -2046,7 +2046,10 @@ namespace slop::detail {
                 if(isa == Isa::Sse42) { encode_bc7_blocks_sse42(px, n, k, o); }
 #endif
 #if SLOP_KERNEL_AVX2
-                if(isa == Isa::Avx2 || isa == Isa::AvxVnni) { encode_bc7_blocks_avx2(px, n, k, o); }  // (no kernel of its own)
+                if(isa == Isa::Avx2) { encode_bc7_blocks_avx2(px, n, k, o); }
+#endif
+#if SLOP_KERNEL_AVXVNNI
+                if(isa == Isa::AvxVnni) { encode_bc7_blocks_avxvnni(px, n, k, o); }
 #endif
 #if SLOP_KERNEL_AVX512
                 if(isa == Isa::Avx512) { encode_bc7_blocks_avx512(px, n, k, o); }

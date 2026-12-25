@@ -1,9 +1,17 @@
 # BC7 on SIMD vectors (0.7.0)
 
 Version 0.7.0 runs the BC7 encoder on SIMD kernels, one for each instruction set, as BC1–BC6H already did: SSE4.2,
-AVX2, AVX-512 and AVX-512 VNNI (with AVX-VNNI it runs the AVX2 kernel, as BC1–BC5 do). Every kernel gives exactly the
+AVX2, AVX-VNNI, AVX-512 and AVX-512 VNNI (BC1–BC3 colour runs its AVX2 kernel with AVX-VNNI). Every kernel gives exactly the
 bytes of 0.6.0's scalar encoder, for every block, tier, weighting and mode mask. The scalar encoder (src/bc7.cpp)
 stays: it is the oracle the tests compare against, and it runs on x86-64 CPUs without SSE4.2.
+
+After the first 0.7.0 kernel, a second pass took what the BC1 and BC6H kernels had and BC7's did not:
+- the judge on 16-bit pairs, with integer totals and an XOR index flip;
+- `vpermt2d` table reads in place of gathers;
+- a partition ranking over each subset's pixel list;
+- an AVX-VNNI kernel.
+
+The bytes did not change. "Ideas from the other kernels" gives what each piece was worth.
 
 This note covers four things:
 - how the kernel is built;
@@ -16,10 +24,10 @@ This note covers four things:
 | File | What it holds |
 |---|---|
 | `src/bc7_kernel.hpp` | the kernel: `Simd`, `Group` (W blocks in the lanes), `Encoder` (a chunk's control flow), the writer |
-| `src/bc7_kernel_{sse42,avx2,avx512,avx512vnni,default}.cpp` | one entry point each, compiled with that instruction set's flags |
+| `src/bc7_kernel_{sse42,avx2,avxvnni,avx512,avx512vnni,default}.cpp` | one entry point each, compiled with that instruction set's flags |
 | `src/bc7_tuning.hpp` | the tier constants, moved out of bc7.cpp so that both encoders read them |
 | `src/bc7.hpp`, `src/bc7.cpp` | `KernelParams`, `encode_blocks_scalar`, `encode_blocks_with(Isa, …)`, the profile stages, the weight clamp |
-| `tests/bc7_tests.cpp` | 0.6.0's golden hashes for every encoder, kernel against scalar block by block, block independence, weights out of range |
+| `tests/bc7_tests.cpp` | 0.6.0's golden hashes for every encoder, kernel against scalar block by block, the integer judge's bounds (weights summing to 16, blocks of 0 and 255), block independence, weights out of range |
 | `bench/run/kernels.cpp` | `slopbench kernels --modes bc7,bc7a`: Mpix/s of the scalar encoder and of every kernel, with a byte check |
 
 ## How it runs
@@ -55,6 +63,17 @@ BC6H's kernel, which keeps a block's state per shape in 12 rank slots.
 A partition's estimate, and the principal lines of its subsets, depend only on the block and the partition. So the
 kernel recomputes a partition's lines when it fits that partition, instead of caching them.
 
+A ranking estimates partition s for every lane at once, so the partition is the same in all lanes. `estimate_uniform`
+uses that, and walks each subset's pixel list (`partition_lists`) instead of masking all 16 pixels per subset:
+- A subset's moment sums add only its own pixels. Subset 0's sums are the block's totals minus the others'.
+- The projections, and each subset's range, run over the subset's pixels in ascending order.
+- The snapping error reads each pixel's subset from the table, instead of selecting per pixel.
+
+The estimates keep their bits: a masked sum from +0 equals the sum that leaves the +0 terms out, and min and max over a
+subset's pixels in ascending order make the same choices. The 8 lowest keys go in by a min and a max per slot. The keys
+all differ (the partition is in their low bits), so this keeps the same keys as the scalar encoder's insertion. Each
+estimate is kept by partition, and read back for the keys that stay.
+
 ### Hill climbs in block lanes, refilled
 
 The climbs also run one block per lane. For each climb rank, the blocks are sorted into 11 queues, and each queue runs
@@ -88,13 +107,34 @@ gives the float judge's bits.
 For a palette entry p and a pixel x, the error is e = Σ w p² − 2 Σ w p x + Σ w x². The last term is the same for every
 entry, so the judge adds it once, after the minimum. The rest is computed per entry:
 - Each entry starts from a constant, 16 Σ w p² + k: the sum shifted up 4 bits, with the entry's index k below it.
-- Two `madd16` (`pmaddwd`; `vpdpwssd` with VNNI) add the pairs (16p) · (−2 w x): R and G in one, B and A in the other.
+- Two `madd16` (`pmaddwd`; `vpdpwssd` with VNNI) add the pairs (16p) · (−2 w x): R and B in one, G and A in the other.
 - That gives 16 (e − Σ w x²) + k for each entry. One signed minimum over the entries picks both the least error and,
   on ties, the lowest index, as the scalar encoder does.
 
 The kernel uses this in `evaluate_joint` (modes 0–3, 6 and 7) and `evaluate_split` (modes 4 and 5, both index sets).
 With it, the float palette is not built at all. Other weights, perceptual among them, use the float judge. Both
 judges give the same bytes.
+
+The palette and the pixels come as the same 16-bit pairs:
+- The endpoints are decoded as pairs (R, B) and (G, A), straight from a candidate's packed fields: a mask takes bytes
+  0 and 2, and a shift and a mask take bytes 1 and 3. The p-bit and the widening shifts then act on both halves.
+- Each entry is a + ((w (b − a) + 32) >> 6), on both halves at once (`vpmullw`, `vpaddw`, `vpsraw`). That equals the
+  decoder's ((64 − w) a + w b + 32) >> 6, because 64 a is a multiple of 64 (BC6H's kernel uses the same identity).
+  Every half stays below 2^15.
+- The constant is two more `madd16` onto k: (16p) · (w p) for each pair.
+- A pixel's pairs of −2 w x take one `vpmullw` per pair, and Σ w x² takes a `pmaddwd` of each pair with its weighted
+  copy.
+- The float judge converts the same integer pairs into its palette.
+
+The tail of the judge works on integers and packed indices:
+- With integer weights, each pixel's error stays an integer, alpha's term included. The block's total and the
+  subsets' sums are integer sums, converted once. Every partial sum is below 2^24, so the float sums had these values.
+- The indices are packed into nibbles first. A subset whose ends swap is flipped by one XOR with a nibble of `top` at
+  each of its pixels, because top − k = top ^ k. The per-partition nibble masks come from a table.
+- The index at a subset's anchor is read with one select per distinct anchor position. The 2-subset anchors take 4
+  positions, and the 3-subset ones take 8 and 6, where a select per pixel took 15.
+- A partition's lanes (its subset masks, anchors and nibble masks) are kept while the lanes' partitions stay
+  (`lanes_of`). A fit judges several candidates of one partition, as do a refine and a climb.
 
 ### The writer
 
@@ -118,6 +158,9 @@ The table gives each idea, where it came from, how BC7 uses it, and what it was 
 - Cycles are per block, from a `SLOP_KERNEL_PROFILE` build. That build is slower, and its timings vary by about 10%
   from run to run.
 - Pairs are AVX2 / AVX-512 unless the row says otherwise.
+- The second pass's rows (from "The palette as 16-bit pairs" on) were measured on the set without alpha (bc7,
+  15.2 Mpix) instead. Each is the best of three runs (six for the lane cache), alternated with the build before it. The
+  triples are Realtime / Fast / High.
 
 | Idea | From | In BC7 | Measured |
 |---|---|---|---|
@@ -134,6 +177,13 @@ The table gives each idea, where it came from, how BC7 uses it, and what it was 
 | Write the block's bits in the kernel | (new) | `write_block<M>` | store 230 → 32 cycles |
 | AVX2 inside the AVX-512 kernels | BC4/BC5 | not used: in the baseline build, AVX-512 is 4–21% faster than AVX2 from Fast up | see the speed tables |
 | Sort the blocks so that a vector's lanes branch alike | BC6H (`order_by_span`) | not needed: the step lists already pack blocks by branch | — |
+| The palette as 16-bit pairs, a + ((w (b − a) + 32) >> 6) for two channels at once, its constant by `madd16` | BC6H (`evaluate_as`), BC1 (16-bit pairs) | `decoded_pairs`, `entry16`; both judges' palettes | the judge, uniform: 159 → 137, 391 → 351, 3415 → 3085 cycles (AVX2); 154 → 138, 368 → 336, 3496 → 3210 (AVX-512). Perceptual within 4% |
+| The pixels as the same pairs: −2 w x by one `vpmullw` per pair, Σ w x² by `pmaddwd` | BC6H (`pack16`) | `load_pixels` | the load, uniform: 134 → 108, 231 → 191, 1099 → 929 (AVX2); AVX-512 unchanged (147 → 146) |
+| Integer totals, the index flip as an XOR of packed nibbles, anchors read at their few positions | BC1 (packed indices), BC6H (XOR flip, integer totals) | both judges' tails | the judge, uniform: 136 → 129, 347 → 311, 3088 → 2714 (AVX2); 139 → 130, 344 → 310, 3224 → 2922 (AVX-512). Perceptual within 2% |
+| `vpermt2d` table reads in place of gathers, and a partition's lanes kept while the partitions stay | BC6H (`lookup32`) | `lookup64` (AVX-512; gathers elsewhere), `PartLanes`, `lanes_of` | the judge, uniform High: 2803 → 2737 (AVX2), 2967 → 2842 (AVX-512). The cache gains only with AVX-512 |
+| The ranking over each subset's pixel list, the 8 lowest keys by min and max | BC6H (`rank_shapes`) | `estimate_uniform`, `estimate_step` | the ranking (estimate partitions): 205 → 113, 1673 → 913, 10071 → 4861 (AVX2); 195 → 114, 1384 → 795, 7622 → 4096 (AVX-512) |
+| A prefix tree over the pixel lists, each shared prefix summed once | BC6H (`ShapeWalk`) | not used: over the 64 two-subset partitions it takes 369 adds per moment against 466, about 2% of the ranking | — |
+| An AVX-VNNI kernel (AVX2 with the VEX `vpdpwssd`) | BC6H | `bc7_kernel_avxvnni.cpp` | not measured: this Ryzen has no AVX-VNNI. Tested on it with the same code in EVEX encodings |
 
 ## Found while porting
 
@@ -164,46 +214,53 @@ Mpix/s, measured as follows:
 - one thread on a Ryzen 9 7950X, best of two passes;
 - every column gives the same bytes, those of 0.6.0, and `kernels` checks it.
 
-The runs vary by about 10% from pass to pass: other programs run on the machine.
+The runs vary by about 10% from pass to pass: other programs run on the machine. The tables are those of the second
+pass. Each kernel ran alternately with 0.7.0's first kernel, and the scalar encoder (unchanged) in the same session.
+
+Against 0.7.0's first kernels, the second pass runs 1.07–1.42× as fast, in both builds:
+- the most at Fast and High with the uniform metric (1.25–1.42× without alpha), where the ranking and the integer judge
+  take most of the time;
+- the least with the perceptual metric at Realtime (1.07–1.11×), whose float judge gained only the shared parts;
+- AVX2 and SSE4.2 more than AVX-512 (uniform, Fast: 1.38 and 1.42 against 1.28 in the native build).
 
 ### The native build (`SLOP_NATIVE=ON`)
 
 The scalar column is 0.6.0's encoder, which `-march=native` lets the compiler vectorise for AVX-512. The same flag
 applies to the kernels: on this CPU the AVX2 kernel of this build uses AVX-512's 32 vector registers and its mask
-registers on 256-bit vectors. Its object has about 6,000 instructions that name a mask register; the baseline build's
-has none.
+registers on 256-bit vectors. Its object has about 3,700 instructions that name a mask register (0.7.0's had about
+6,000); the baseline build's has none.
 
 | without alpha, uniform | scalar | SSE4.2 | AVX2 | AVX-512 | AVX-512 VNNI |
 |---|---|---|---|---|---|
-| Realtime | 42.1 | 48.6 | 76.2 | 77.5 | 77.2 |
-| Fast | 14.3 | 13.0 | 22.6 | 23.8 | 24.8 |
-| Balanced | 6.09 | 5.98 | 9.95 | 10.4 | 10.4 |
-| High | 2.25 | 1.83 | 3.13 | 3.40 | 3.44 |
-| Production | 1.05 | 1.00 | 1.70 | 1.78 | 1.78 |
+| Realtime | 41.9 | 58.1 | 85.4 | 83.1 | 83.2 |
+| Fast | 15.4 | 19.7 | 30.4 | 31.3 | 31.5 |
+| Balanced | 6.10 | 7.51 | 11.8 | 11.9 | 11.7 |
+| High | 2.26 | 2.66 | 4.24 | 4.23 | 4.25 |
+| Production | 1.08 | 1.32 | 2.15 | 2.07 | 2.13 |
 
 | without alpha, perceptual | scalar | SSE4.2 | AVX2 | AVX-512 | AVX-512 VNNI |
 |---|---|---|---|---|---|
-| Realtime | 38.1 | 44.8 | 71.4 | 72.1 | 75.9 |
-| Fast | 16.2 | 13.9 | 23.3 | 25.7 | 25.8 |
-| Balanced | 5.63 | 5.15 | 8.23 | 8.68 | 8.95 |
-| High | 2.19 | 1.70 | 2.87 | 3.10 | 3.12 |
-| Production | 1.07 | 0.94 | 1.58 | 1.58 | 1.57 |
+| Realtime | 42.4 | 51.7 | 80.1 | 82.8 | 82.2 |
+| Fast | 15.7 | 19.1 | 30.4 | 32.4 | 32.0 |
+| Balanced | 5.81 | 6.11 | 9.96 | 9.97 | 9.66 |
+| High | 2.13 | 2.32 | 3.76 | 3.74 | 3.75 |
+| Production | 1.05 | 1.13 | 1.84 | 1.77 | 1.72 |
 
 | with alpha, uniform | scalar | SSE4.2 | AVX2 | AVX-512 | AVX-512 VNNI |
 |---|---|---|---|---|---|
-| Realtime | 43.4 | 54.6 | 85.1 | 85.7 | 86.1 |
-| Fast | 20.6 | 19.9 | 32.6 | 35.1 | 35.0 |
-| Balanced | 5.01 | 4.24 | 7.05 | 7.64 | 7.56 |
-| High | 3.16 | 3.04 | 4.98 | 4.94 | 4.98 |
-| Production | 1.18 | 1.12 | 1.79 | 1.88 | 1.82 |
+| Realtime | 42.8 | 64.3 | 96.3 | 92.2 | 92.0 |
+| Fast | 20.6 | 27.4 | 41.9 | 41.8 | 41.9 |
+| Balanced | 4.88 | 5.60 | 8.91 | 9.00 | 8.99 |
+| High | 3.16 | 3.81 | 5.91 | 5.66 | 5.68 |
+| Production | 1.18 | 1.44 | 2.28 | 2.19 | 2.14 |
 
 | with alpha, perceptual | scalar | SSE4.2 | AVX2 | AVX-512 | AVX-512 VNNI |
 |---|---|---|---|---|---|
-| Realtime | 42.6 | 47.4 | 75.3 | 79.8 | 79.9 |
-| Fast | 22.1 | 19.7 | 32.1 | 34.5 | 34.3 |
-| Balanced | 4.83 | 3.66 | 6.07 | 6.69 | 6.68 |
-| High | 3.06 | 2.50 | 4.10 | 4.05 | 3.88 |
-| Production | 1.16 | 0.96 | 1.60 | 1.56 | 1.55 |
+| Realtime | 42.9 | 52.5 | 81.2 | 84.5 | 85.5 |
+| Fast | 22.2 | 24.9 | 38.9 | 39.8 | 40.2 |
+| Balanced | 4.80 | 4.54 | 7.25 | 7.61 | 7.45 |
+| High | 3.08 | 2.91 | 4.57 | 4.39 | 4.31 |
+| Production | 1.14 | 1.13 | 1.79 | 1.68 | 1.69 |
 
 ### The baseline build (`SLOP_NATIVE=OFF`)
 
@@ -212,35 +269,35 @@ its own instruction set alone, so these columns compare the instruction sets the
 
 | without alpha, uniform | scalar | SSE4.2 | AVX2 | AVX-512 | AVX-512 VNNI |
 |---|---|---|---|---|---|
-| Realtime | 20.9 | 39.9 | 67.3 | 64.7 | 72.6 |
-| Fast | 5.80 | 11.8 | 20.4 | 23.4 | 23.9 |
-| Balanced | 2.70 | 4.99 | 7.97 | 9.67 | 9.67 |
-| High | 0.90 | 1.66 | 2.83 | 3.33 | 3.41 |
-| Production | 0.47 | 0.92 | 1.50 | 1.70 | 1.71 |
+| Realtime | 21.8 | 51.1 | 79.3 | 80.1 | 80.8 |
+| Fast | 6.18 | 17.6 | 28.4 | 30.5 | 30.9 |
+| Balanced | 2.77 | 6.87 | 10.2 | 11.5 | 11.7 |
+| High | 0.92 | 2.45 | 3.73 | 4.14 | 4.20 |
+| Production | 0.49 | 1.21 | 1.85 | 2.00 | 2.03 |
 
 | without alpha, perceptual | scalar | SSE4.2 | AVX2 | AVX-512 | AVX-512 VNNI |
 |---|---|---|---|---|---|
-| Realtime | 22.6 | 38.6 | 63.5 | 75.5 | 74.3 |
-| Fast | 6.54 | 12.3 | 21.6 | 25.0 | 25.2 |
-| Balanced | 2.69 | 4.57 | 7.42 | 8.86 | 8.96 |
-| High | 0.90 | 1.57 | 2.68 | 3.12 | 3.15 |
-| Production | 0.47 | 0.84 | 1.37 | 1.53 | 1.40 |
+| Realtime | 22.9 | 45.8 | 72.7 | 80.4 | 80.6 |
+| Fast | 6.67 | 17.1 | 28.0 | 31.4 | 31.5 |
+| Balanced | 2.66 | 5.55 | 8.50 | 9.92 | 9.94 |
+| High | 0.89 | 2.13 | 3.27 | 3.66 | 3.68 |
+| Production | 0.50 | 1.04 | 1.59 | 1.74 | 1.73 |
 
 | with alpha, uniform | scalar | SSE4.2 | AVX2 | AVX-512 | AVX-512 VNNI |
 |---|---|---|---|---|---|
-| Realtime | 23.6 | 45.8 | 78.3 | 82.0 | 84.0 |
-| Fast | 9.21 | 17.3 | 30.1 | 33.9 | 33.9 |
-| Balanced | 2.12 | 3.55 | 6.42 | 7.19 | 7.34 |
-| High | 1.48 | 2.64 | 4.32 | 4.79 | 4.89 |
-| Production | 0.56 | 1.03 | 1.70 | 1.77 | 1.84 |
+| Realtime | 24.4 | 57.0 | 88.3 | 89.5 | 90.5 |
+| Fast | 9.45 | 24.5 | 39.6 | 40.7 | 41.0 |
+| Balanced | 2.23 | 5.12 | 8.03 | 8.65 | 8.79 |
+| High | 1.54 | 3.42 | 5.17 | 5.30 | 5.39 |
+| Production | 0.58 | 1.31 | 2.03 | 2.06 | 2.10 |
 
 | with alpha, perceptual | scalar | SSE4.2 | AVX2 | AVX-512 | AVX-512 VNNI |
 |---|---|---|---|---|---|
-| Realtime | 23.5 | 41.5 | 70.0 | 79.3 | 79.6 |
-| Fast | 10.1 | 17.3 | 30.4 | 34.2 | 34.0 |
-| Balanced | 2.09 | 3.30 | 5.60 | 6.64 | 6.64 |
-| High | 1.41 | 2.25 | 3.64 | 4.04 | 4.03 |
-| Production | 0.53 | 0.86 | 1.44 | 1.53 | 1.54 |
+| Realtime | 23.8 | 46.9 | 75.2 | 84.1 | 84.4 |
+| Fast | 10.3 | 22.5 | 36.8 | 39.9 | 39.8 |
+| Balanced | 2.16 | 4.18 | 6.59 | 7.49 | 7.53 |
+| High | 1.48 | 2.69 | 4.07 | 4.32 | 4.32 |
+| Production | 0.56 | 1.05 | 1.62 | 1.67 | 1.67 |
 
 ### Through `slop::encode`
 
@@ -250,24 +307,29 @@ synthetic) with one pinned worker per physical core. Compared with 0.6.0's run b
 - the speed ratio, new over old, is 1.89 at Realtime, 1.62 at Fast, 1.63 at Balanced, 1.50 at High and 1.59 at
   Production (the median over the 152 images of each tier).
 
+The second pass, against 0.7.0's run in the same session:
+- all 760 results match again, with 0 differences in any quality column;
+- the speed ratio is 1.12 at Realtime, 1.28 at Fast, 1.16 at Balanced, 1.21 at High and 1.14 at Production.
+
 The README has the speeds per category.
 
 ### What the tables show
 
-- **The kernels gain most at Realtime.** There the AVX2 and AVX-512 kernels run 1.8–2× as fast as the native scalar
-  encoder. From Fast up the gain is 1.3–1.7×. At Production the hill climbs take about half of the time (in the
-  profile build), and the scalar encoder already ran those on 16-pixel vectors.
+- **With the uniform metric the kernels run about twice as fast as the native scalar encoder.** The AVX2 and AVX-512
+  kernels reach 1.8–2.25× at every tier. With the perceptual metric they reach 1.4–2.1×. 0.7.0's first kernels gained
+  most at Realtime (1.8–2×) and 1.3–1.7× from Fast up.
 - **The baseline build gains the most.** There 0.6.0 ran the scalar encoder as SSE2 code on every CPU. Its kernels
-  are 3–4× as fast as that.
-- **SSE4.2 about matches the native scalar encoder.** The SSE4.2 kernel runs at 0.8–1.25× the speed of the native
-  scalar encoder, which the compiler vectorised for AVX-512 on this CPU. Against the baseline scalar encoder, which is
-  what a CPU with SSE4.2 alone ran before, it is 1.7–2× as fast.
+  are 2.75–4.9× as fast as that (AVX2 and AVX-512).
+- **SSE4.2 now mostly beats the native scalar encoder.** The SSE4.2 kernel runs at 0.94–1.5× the speed of the native
+  scalar encoder, which the compiler vectorised for AVX-512 on this CPU. It is behind only with the perceptual metric
+  on blocks with alpha, from Balanced up. Against the baseline scalar encoder, which is what a CPU with SSE4.2 alone
+  ran before, it is 1.8–2.85× as fast.
 - **What AVX-512 adds is mostly its registers and masks, not its width.**
-  - In the baseline build, AVX-512 is 4–21% faster than AVX2 from Fast up (13–21% on the blocks without alpha).
-  - In the native build, where the AVX2 kernel already uses AVX-512's registers and masks on 256-bit vectors, the
-    512-bit kernels gain at most about 10%.
+  - In the baseline build, AVX-512 is 1–17% faster than AVX2 from Fast up (7–17% on the blocks without alpha), and
+    1–12% at Realtime.
+  - In the native build, where the AVX2 kernel already uses AVX-512's registers and masks on 256-bit vectors, the two
+    are within about 7% either way. AVX2 is ahead with the uniform metric at Realtime and Production.
   - Zen 4 runs a 512-bit operation as two 256-bit halves, so the width saves instructions but little time.
-  - At Realtime the baseline build's AVX-512 kernel ranges from 4% slower than AVX2 to 19% faster.
 - **VNNI gains nothing measurable over AVX-512.** The integer judge is only part of each stage, and `vpdpwssd` saves
   just two adds per palette entry and pixel.
 - **The perceptual metric gains less.** It keeps the float judge.
@@ -276,8 +338,11 @@ The README has the speeds per category.
 
 The library allocates nothing, so a call's working state is on the stack:
 - The kernels keep a chunk's 128 `BlockState`s, about 190 KB, plus their lists and groups.
-- A kernel call peaks at about 225 KB with SSE4.2, 250 KB with AVX2 and 290 KB with AVX-512 (both weightings, every
-  tier). Through `slop::encode`, which stages the pixels of 256 blocks, an encode peaks at about 306 KB with AVX-512.
+- A kernel call peaks at about 226 KB with SSE4.2, 251 KB with AVX2 and 293 KB with AVX-512 (both weightings, every
+  tier). Through `slop::encode`, which stages the pixels of 256 blocks, an encode peaks at about 310 KB with AVX-512.
+- The second pass added 1–4 KB of that: the ranking keeps each partition's two estimates per lane while it merges
+  the keys (64 partitions, 8 KB with AVX-512), and drops a few smaller arrays. 0.7.0 peaked at 225, 249 and 290 KB,
+  measured the same way (a painted stack, then the deepest byte written).
 - The scalar encoder needs up to 104 KB.
 - A chunk of 64 would save roughly 100 KB (half of the blocks' state and lists), but Production is then 9–18% slower
   (AVX2, AVX-512): the mode queues of the climbs are shorter.
@@ -287,8 +352,16 @@ This is now the largest stack use of any format: a thread that encodes BC7 needs
 ## What is left
 
 These ideas keep the bytes:
-- An integer `FieldScreen` in the climbs, which still screen moves with floats.
+- An integer `FieldScreen` in the climbs, which still screen moves with floats. Per pixel and entry it would take as
+  many instructions as the float screen, so it needs a prototype first.
 - Smaller `BlockState`s, or the rankings recomputed instead of kept, to cut the stack, or to allow a larger chunk.
+- AVX-512's `load` stage, which costs more per block than AVX2's (146 against 108 cycles, uniform Realtime) and did
+  not move with the 16-bit pairs.
+- Small gains, measured or estimated, that were left out:
+  - `vpermd` table reads with AVX2: its gathers cost little next to the pixel loops (the kept partition lanes gained
+    nothing there).
+  - The prefix walk over the pixel lists: about 2% of the ranking.
+- The AVX-VNNI kernel, measured on a CPU that has it.
 
 These would change the bytes:
 - Fixing `useful()` (`alpha255_sum`), which would save time on blocks with alpha.
@@ -302,7 +375,7 @@ These would change the bytes:
 ctest --preset clang-x86_64-windows-msvc-release        # slop_bc7_tests: golden hashes of every encoder, and the rest
 & $sb kernels --assets assets_quick --modes bc7,bc7a --weighting uniform,perceptual   # no "!" (bytes differ)
 & $sb run -j 0 --encoders slop --formats bc7
-python tools/compare_results.py <0.6.0 csv> <0.7.0 csv>  # every quality column the same
+python tools/compare_results.py <new csv> <old csv>     # every quality column the same; speed is new / old
 ```
 
 A build with `-DSLOP_NATIVE=OFF` passes the same golden hashes.

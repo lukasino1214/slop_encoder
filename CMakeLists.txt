@@ -52,11 +52,12 @@ include(cmake/xsimd.cmake)
 # The BC1-BC3 colour encoder, the BC4/BC5 channel encoder (also BC3's alpha), the BC6H encoder and the BC7 encoder are
 # each one kernel (src/bc1_kernel.hpp, src/bc4_kernel.hpp, src/bc6h_kernel.hpp, src/bc7_kernel.hpp) compiled once per
 # instruction set; src/kernel_isa.cpp picks the widest one the CPU supports at run time. Every instruction set gives the
-# same bytes. On x86-64 the kernels are SSE4.2, AVX2, AVX-512 and AVX-512 VNNI, and for BC4/BC5 and BC6H also AVX-VNNI
-# (AVX2 with VEX vpdpwssd and vpdpbusd; BC1-BC3 colour and BC7 run their AVX2 kernel there). A CPU without SSE4.2 gets Status::UnsupportedCpu for BC1-BC5,
-# and the scalar encoders of BC6H and BC7. Elsewhere there is one, for the compiler's default instruction set.
+# same bytes. On x86-64 the kernels are SSE4.2, AVX2, AVX-512 and AVX-512 VNNI, and for BC4/BC5, BC6H and BC7 also
+# AVX-VNNI (AVX2 with VEX vpdpwssd and vpdpbusd; BC1-BC3 colour runs its AVX2 kernel there). A CPU without SSE4.2 gets
+# Status::UnsupportedCpu for BC1-BC5, and the scalar encoders of BC6H and BC7. Elsewhere there is one, for the
+# compiler's default instruction set.
 set(SLOP_KERNELS bc1 bc4 bc6h bc7)
-set(SLOP_KERNELS_avxvnni bc4 bc6h)  # the kernels of an instruction set, when not all of them
+set(SLOP_KERNELS_avxvnni bc4 bc6h bc7)  # the kernels of an instruction set, when not all of them
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x64)$")
     set(SLOP_KERNELS_X86 1)
     if(MSVC AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
