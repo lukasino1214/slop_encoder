@@ -46,10 +46,11 @@ const slop::Status status = slop::encode(slop::Format::BC7, surface, out, {.tier
 - The same input, options and build always give the same bytes. BC1–BC6H also give the same bytes on every
   instruction set the library picks at run time (see below), so their output does not depend on the CPU.
 
-## What the encoders do now (version 0.5.0)
+## What the encoders do now (version 0.6.0)
 
-BC1 to BC6H use all five tiers. Each tier runs the stages of the one below it, then its own, and keeps a candidate only
-when it lowers the exact decoded error, so no block gets worse from one tier to the next:
+Every format uses all five tiers (BC2's alpha is rounded to 4 bits at each). Each tier runs the stages of the one below
+it, then its own, and keeps a candidate only when it lowers the exact decoded error, so no block gets worse from one
+tier to the next:
 
 | Tier | BC1 (and the colour of BC2/BC3) |
 |---|---|
@@ -118,12 +119,77 @@ for the encoders slopbench does not build. slop's speed before the kernels (0.5.
   codes `hdr_steps` losslessly. The category means there are not comparable: `summarize.py` leaves lossless images
   (inf) out of the mean.
 
-The other formats:
+| Tier | BC7 |
+|---|---|
+| Realtime | a solid block exactly (mode 5); mode 6 on the block's principal axis; for opaque blocks, mode 4 with the channel straying furthest from that axis rotated out and mode 1 on its best of 16 partitions, each only while the error is high enough; for blocks with alpha, modes 5 and 7; least squares on the best |
+| Fast | unless the error is already small: for opaque blocks, modes 1 and 3 on their best of 32 partitions, mode 0 when the error is high, mode 5 with the stray channel rotated out; for blocks with alpha, modes 6, 7 and 4; least squares with every p-bit choice on the best |
+| Balanced | the two best partitions of modes 1 and 3 (blocks with alpha: mode 7 and every rotation of modes 4 and 5), mode 6 with every p-bit choice, least squares on the two best modes, then a hill climb of the best candidate's endpoint fields (one step of one end of a channel, or a p-bit flip) |
+| High | more partitions of every partitioned mode, every rotation and index selection; the hill climb on the three best candidates of different modes |
+| Production | still more partitions, each with every p-bit choice; least squares on more modes; the hill climb with paired moves on the four best |
 
-| Format | Realtime | Fast and above |
-|---|---|---|
-| BC2 alpha | 4-bit rounding | same |
-| BC7 | mode 6 only, bounding box, best p-bit pair | same |
+- All 8 modes; `bc7_mode_mask` picks which may be used (0: all). Every candidate goes through one judge that decodes it
+  as bcdec / D3D do (endpoint expansion with p-bits, 6-bit interpolation weights, rotation), puts each pixel on its
+  nearest palette entry and fixes the anchors. The weighted squares are summed in f32 in a fixed order without fused
+  multiply-adds, so the bytes do not depend on the instruction set.
+- Partitions are ranked by an estimate of their error: the scatter left off each subset's principal axis plus the error
+  of snapping each pixel to the mode's index levels over its subset's range. Only the best are fitted, and none whose
+  estimate is over the best error so far (from Balanced up, 1.5× it).
+- A solid block is lossless at every tier (mode 5 reaches every RGBA colour exactly). A subset of one colour is packed
+  from single-colour tables built at compile time (bc7e's idea).
+- `channel_weights[3] = 0` is for textures whose alpha is unused: alpha leaves the error, so the alpha of opaque blocks
+  may decode to 254 while the p-bits serve the colour. slopbench sets it for BC7 when a source has no alpha (its alpha
+  is not measured then), as ispc_tc gets its opaque profile.
+- The code is scalar C++ that the compiler vectorises (16 pixels per vector), behind a batched entry point that a SIMD
+  kernel can take over. `slop_bc7_tests` checks the writer and the decoder model against bcdec in every mode, that the
+  error the encoder judged each block by is bcdec's, the single-colour tables, and the mode mask.
+
+On the 18 albedo images (`slopbench run -j 0`: one pinned thread per physical core, Ryzen 9 7950X), with texbench's
+results for the encoders slopbench does not build:
+
+| Encoder | Mpix/s | PSNR | block p1 | FLIP |
+|---|---|---|---|---|
+| slop Realtime | 32.9 | 48.93 | 41.61 | 0.0146 |
+| slop Fast | 12.0 | 49.48 | 42.23 | 0.0140 |
+| slop Balanced | 4.64 | 49.90 | 42.43 | 0.0128 |
+| slop High | 1.72 | 50.08 | 42.64 | 0.0126 |
+| slop Production | 0.82 | 50.15 | 42.70 | 0.0125 |
+| bc7e ultrafast | 93.2 | 47.67 | 39.00 | 0.0161 |
+| basisu bc7f partial | 51.5 | 47.97 | 40.38 | 0.0164 |
+| bc7e veryfast | 11.3 | 49.38 | 42.03 | 0.0141 |
+| ispc_tc fast | 4.67 | 49.33 | 41.96 | 0.0138 |
+| bc7e basic | 2.96 | 49.81 | 42.35 | 0.0132 |
+| bc7e slow (texbench) | 4.00 | 49.77 | | |
+| cvtt best (texbench) | 0.04 | 50.00 | | |
+| nvtt3 production (texbench) | 0.004 | 50.01 | | |
+
+The other categories, PSNR (dB) at Mpix/s:
+
+| Encoder | photo | albedo_alpha | normal | orm |
+|---|---|---|---|---|
+| slop Realtime | 44.90 at 26.0 | 47.12 at 39.5 | 41.67 at 27.4 | 46.04 at 25.7 |
+| slop Fast | 45.53 at 9.39 | 47.99 at 14.6 | 42.46 at 11.1 | 46.64 at 11.6 |
+| slop Balanced | 45.75 at 4.08 | 48.42 at 4.72 | 42.85 at 4.77 | 47.19 at 4.82 |
+| slop High | 45.89 at 1.52 | 48.51 at 2.09 | 43.16 at 1.84 | 47.57 at 1.78 |
+| slop Production | 45.94 at 0.72 | 48.57 at 0.90 | 43.21 at 0.95 | 47.62 at 0.97 |
+| basisu bc7f partial | 44.19 at 37.1 | 46.29 at 70.0 | 41.35 at 30.7 | 45.53 at 28.1 |
+| bc7e veryfast | 45.35 at 10.9 | 47.55 at 7.70 | 40.68 at 11.1 | 44.89 at 11.3 |
+| bc7e basic | 45.63 at 2.86 | 48.01 at 2.79 | 42.46 at 2.91 | 47.17 at 2.98 |
+| cvtt best (texbench) | 46.04 at 0.04 | 48.51 at 0.06 | 43.02 at 0.04 | 47.52 at 0.04 |
+| nvtt3 production (texbench) | 45.95 | 48.41 | 43.33 | 47.75 |
+
+- Every slop tier is on the merged speed/PSNR front in all five categories. Fast scores above bc7e veryfast at the
+  same speed or faster (normal: 1.8 dB above at the same speed), except in photo, where bc7e veryfast is 16% faster
+  and 0.18 dB lower. Balanced is faster than bc7e slow and basic and scores above them everywhere. Production scores
+  above cvtt best everywhere but photo (0.10 dB below), at 15–24× its speed; nvtt3 production stays ahead on normal
+  and orm. The 0.5.0 encoder (mode 6 only) scored 46.33 dB at 8.2 Mpix/s on albedo.
+- Alpha of albedo_alpha: Fast 51.4 dB, Balanced 53.0 dB, against bc7e veryfast 48.9 dB and basic 49.4 dB.
+- Perceptual (Rec. 709 weights on RGB): on PSNR-Y, Realtime matches or beats bc7e veryfast's perceptual mode at 1.6×
+  its speed or more. bc7e slow's perceptual mode, which measures in YCbCr, stays 0.05 dB ahead of Balanced on albedo,
+  at 1.3× its speed.
+- `synthetic`: on the 11 images every encoder codes with a loss, Fast and up are ahead of bc7e at their speeds;
+  Realtime trails bc7f partial there, almost all of it on `lines_1px` (35.5 against 43.7 dB). The category means are
+  not comparable: `summarize.py` leaves lossless images out, and Balanced and up (and bc7e basic) code 7 of the 18
+  losslessly, Realtime and Fast 5.
 
 How BC1–BC3 colour runs:
 - On SIMD vectors (xsimd), one block per lane: 16 blocks per vector with AVX-512, 8 with AVX2, 4 with SSE4.2 or NEON.
@@ -262,9 +328,7 @@ Speed of the BC6H kernels and of the scalar encoder, in Mpix/s (all give the sam
 The rules for every format:
 - Index selection always minimises the weighted error against the decoder's exact rounding (bcdec / D3D).
 - Opaque BC1 blocks never use index 3 (black), even where it would lower the error.
-- For BC7, Balanced, High and Production behave like Fast. `bc7_mode_mask` has no effect yet, because only mode 6
-  exists.
-- Not done yet: the other BC7 modes, SIMD for BC7, RDO.
+- Not done yet: SIMD for BC7, RDO.
 
 ## Building
 
@@ -274,7 +338,7 @@ Requires CMake ≥ 4.0, Ninja, and Clang (clang-cl on Windows), MSVC or GCC. ISP
 ```powershell
 cmake --preset clang-x86_64-windows-msvc
 cmake --build --preset clang-x86_64-windows-msvc-release
-ctest --preset clang-x86_64-windows-msvc-release   # slop_tests, slop_kernel_tests, slop_bc6h_tests, slop_kernel_objects, api_cxx20, slopbench selftest
+ctest --preset clang-x86_64-windows-msvc-release   # slop_tests, slop_kernel_tests, slop_bc6h_tests, slop_bc7_tests, slop_kernel_objects, api_cxx20, slopbench selftest
 ```
 
 Dependencies are fetched with CPM into `.cache/CPM` and pinned to tags or commits.

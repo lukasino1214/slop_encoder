@@ -38,8 +38,6 @@ namespace slop::detail {
     using i64 = std::int64_t;
     using f32 = float;
 
-    // One 4x4 block of RGBA8 pixels, row-major, 4 bytes per pixel.
-    using BlockRgba8 = std::array<u8, 64>;
     // One 4x4 block of RGB half floats (raw bits), 3 per pixel.
     using BlockHalf = std::array<u16, 48>;
 

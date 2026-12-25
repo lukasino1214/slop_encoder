@@ -5,10 +5,8 @@
 
 namespace slopbench {
     namespace {
-        // Presets are library tiers, by slop::tier_name() ("realtime" -> EncodeOptions::tier = Tier::Realtime). Only
-        // tiers whose output differs are listed; extend these tables as the encoder grows.
+        // Presets are library tiers, by slop::tier_name() ("realtime" -> EncodeOptions::tier = Tier::Realtime).
         constexpr std::array<std::string_view, 5> tiers_all = {"realtime", "fast", "balanced", "high", "production"};
-        constexpr std::array<std::string_view, 1> tiers_realtime = {"realtime"};
 
         auto slop_format(BcFormat format) -> slop::Format {
             switch(format) {
@@ -34,10 +32,7 @@ namespace slopbench {
             [[nodiscard]] auto name() const -> std::string_view override { return "slop"; }
             [[nodiscard]] auto version() const -> std::string_view override { return slop::version(); }
             [[nodiscard]] auto supports(BcFormat /*format*/) const -> bool override { return true; }
-            [[nodiscard]] auto presets(BcFormat format) const -> std::span<const std::string_view> override {
-                if(format == BcFormat::BC7) { return tiers_realtime; }
-                return tiers_all;  // BC1-BC6H
-            }
+            [[nodiscard]] auto presets(BcFormat /*format*/) const -> std::span<const std::string_view> override { return tiers_all; }
             // ErrorMetric::Perceptual for the colour formats.
             [[nodiscard]] auto supports_perceptual(BcFormat format) const -> bool override {
                 return format == BcFormat::BC1 || format == BcFormat::BC2 || format == BcFormat::BC3 || format == BcFormat::BC7;
@@ -53,6 +48,9 @@ namespace slopbench {
                 options.tier = *tier;
                 options.metric = input.perceptual ? slop::ErrorMetric::Perceptual : slop::ErrorMetric::Uniform;
                 options.bc1_alpha_threshold = 0;  // BC1 is benchmarked opaque
+                // A source without alpha: its alpha is not measured, so BC7 (whose alpha shares the colour's bits) is told it
+                // does not count, as ispc_tc gets its opaque profile.
+                if(input.format == BcFormat::BC7 && !input.has_alpha) { options.channel_weights[3] = 0.0f; }
 
                 slop::Surface surface;
                 if(const auto* hdr = std::get_if<SurfaceRgbaF16>(&input.surface)) {

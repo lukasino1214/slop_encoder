@@ -13,7 +13,7 @@
 #include <span>
 
 #define SLOP_VERSION_MAJOR 0
-#define SLOP_VERSION_MINOR 4
+#define SLOP_VERSION_MINOR 6
 #define SLOP_VERSION_PATCH 0
 
 namespace slop {
@@ -73,13 +73,15 @@ namespace slop {
     struct EncodeOptions {
         Tier tier = default_tier;                              // values past Production are read as Production
         ErrorMetric metric = ErrorMetric::Uniform;
-        std::array<float, 4> channel_weights = {1, 1, 1, 1};  // RGBA multipliers on the squared error (negative is read as 0)
+        // RGBA multipliers on the squared error (negative is read as 0). For a texture whose alpha is unused, alpha 0 lets
+        // BC7 spend its bits on colour alone (the alpha of opaque blocks may then decode to 254).
+        std::array<float, 4> channel_weights = {1, 1, 1, 1};
 
         // BC1 only.
         bool bc1_allow_three_color = true;     // may use the 3-colour mode where it lowers the error (opaque blocks never use index 3)
         std::uint8_t bc1_alpha_threshold = 0;  // 0: opaque. Otherwise pixels with alpha below it become transparent black (index 3)
 
-        // BC7 only: bit m enables mode m. A mask without any mode the encoder implements falls back to its default modes.
+        // BC7 only: bit m enables mode m; 0 means every mode.
         std::uint8_t bc7_mode_mask = 0xFF;
     };
 
@@ -132,6 +134,6 @@ namespace slop {
     [[nodiscard]] auto encode_rows(Format format, const Surface& surface, std::uint32_t first_block_row, std::uint32_t block_row_count, std::span<std::uint8_t> out,
         const EncodeOptions& options = {}) noexcept -> Status;
 
-    // "0.5.0"
+    // "0.6.0"
     [[nodiscard]] auto version() noexcept -> const char*;
 }

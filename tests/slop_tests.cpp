@@ -545,9 +545,9 @@ namespace {
 }
 
 TEST_CASE("version and format table") {
-    CHECK(std::string{slop::version()} == "0.5.0");
+    CHECK(std::string{slop::version()} == "0.6.0");
     CHECK(SLOP_VERSION_MAJOR == 0);
-    CHECK(SLOP_VERSION_MINOR == 4);
+    CHECK(SLOP_VERSION_MINOR == 6);
     CHECK(SLOP_VERSION_PATCH == 0);
     std::set<std::string> names;
     for(const Format format : slop::all_formats) {
@@ -772,12 +772,6 @@ TEST_CASE("tiers have names; tiers past Production read as Production") {
         CAPTURE(format_name(format));
         CHECK(encode(format, image, {.tier = static_cast<Tier>(99)}) == encode(format, image, {.tier = Tier::Production}));
     }
-    // BC7 takes the same path from Fast up for now (the BC1-BC5 encoders do more at every tier).
-    const auto fast = encode(Format::BC7, image, {.tier = Tier::Fast});
-    for(const Tier tier : {Tier::Balanced, Tier::High, Tier::Production}) {
-        CAPTURE(slop::tier_name(tier));
-        CHECK(encode(Format::BC7, image, {.tier = tier}) == fast);
-    }
 }
 
 TEST_CASE("channel weights that are not positive and finite count as 0") {
@@ -792,8 +786,15 @@ TEST_CASE("channel weights that are not positive and finite count as 0") {
     // All-zero weights still encode.
     const auto blocks = encode(Format::BC7, image, {.channel_weights = {0, 0, 0, 0}});
     CHECK(blocks.size() == slop::compressed_size(Format::BC7, 16, 16));
-    // A mode mask without mode 6 falls back to the default modes.
-    CHECK(encode(Format::BC7, image, {.bc7_mode_mask = 0x01}) == encode(Format::BC7, image));
+    // A BC7 mode mask of 0 means every mode, as the default; a mask of one mode writes only that mode.
+    CHECK(encode(Format::BC7, image, {.bc7_mode_mask = 0}) == encode(Format::BC7, image));
+    for(u32 mode = 0; mode < 8; ++mode) {
+        CAPTURE(mode);
+        const auto only = encode(Format::BC7, image, {.tier = Tier::Fast, .bc7_mode_mask = static_cast<u8>(1u << mode)});
+        bool all = true;
+        for(std::size_t i = 0; i < only.size(); i += 16) { all = all && std::countr_zero(static_cast<u32>(only[i])) == static_cast<int>(mode); }
+        CHECK(all);
+    }
 }
 
 TEST_CASE("BC4 and BC5 read only their channels") {
@@ -861,20 +862,27 @@ TEST_CASE("solid blocks") {
         CHECK(bc2);
         CHECK(bc3);
     }
-    SUBCASE("BC7: any solid colour comes back within 1") {
+    SUBCASE("BC7: any solid colour is lossless at every tier") {
         Lcg rng{3};
-        f64 worst = 0;
-        for(int i = 0; i < 200; ++i) {
-            const std::array<u8, 4> c = {static_cast<u8>(rng.range(0, 255)), static_cast<u8>(rng.range(0, 255)), static_cast<u8>(rng.range(0, 255)),
-                static_cast<u8>(rng.range(0, 255))};
-            Image image{4, 4, PixelType::RGBA8_UNORM};
-            for(u32 y = 0; y < 4; ++y) {
-                for(u32 x = 0; x < 4; ++x) { image.set_u8(x, y, c); }
+        for(const Tier tier : slop::all_tiers) {
+            CAPTURE(std::string{slop::tier_name(tier)});
+            f64 worst = 0;
+            for(int i = 0; i < 200; ++i) {
+                const std::array<u8, 4> c = {static_cast<u8>(rng.range(0, 255)), static_cast<u8>(rng.range(0, 255)), static_cast<u8>(rng.range(0, 255)),
+                    static_cast<u8>(rng.range(0, 255))};
+                Image image{4, 4, PixelType::RGBA8_UNORM};
+                for(u32 y = 0; y < 4; ++y) {
+                    for(u32 x = 0; x < 4; ++x) { image.set_u8(x, y, c); }
+                }
+                const Decoded d = decode(Format::BC7, encode(Format::BC7, image, {.tier = tier}), 4, 4);
+                for(u32 y = 0; y < 4; ++y) {
+                    for(u32 x = 0; x < 4; ++x) {
+                        for(u32 ch = 0; ch < 4; ++ch) { worst = std::max(worst, std::abs(d.at(x, y, ch) - c[ch])); }
+                    }
+                }
             }
-            const Decoded d = decode(Format::BC7, encode(Format::BC7, image), 4, 4);
-            for(u32 ch = 0; ch < 4; ++ch) { worst = std::max(worst, std::abs(d.at(1, 2, ch) - c[ch])); }
+            CHECK(worst == 0.0);
         }
-        CHECK(worst <= 1.0);
     }
     SUBCASE("BC6H: a solid colour comes back within 4%, with its sign") {
         for(const Format format : {Format::BC6H_UF16, Format::BC6H_SF16}) {
@@ -1202,6 +1210,51 @@ TEST_CASE("BC1-BC3 colour: a later tier never raises the error of any block") {
                 if(!previous.empty()) {
                     std::size_t raised = 0;
                     for(std::size_t b = 0; b < errors.size(); ++b) { raised += errors[b] > previous[b] ? 1 : 0; }
+                    CHECK(raised == 0);
+                }
+                previous = errors;
+            }
+        }
+    }
+}
+
+TEST_CASE("BC7: a later tier never raises the error of any block") {
+    // The error is bcdec's, in f64; the encoder's is f32 (exact with unit weights), so a relative slack of 1e-6.
+    Lcg rng{17};
+    const std::vector<Image> images = {
+        make_ldr(32, 32, PixelType::RGBA8_UNORM),  // gradients with alpha
+        // Two random colours per block, split in half or in a 2-pixel checker.
+        make_blocks(8, 8,
+            [colours = [&] {
+                std::vector<std::array<u8, 3>> v;
+                for(int i = 0; i < 128; ++i) { v.push_back({static_cast<u8>(rng.range(0, 255)), static_cast<u8>(rng.range(0, 255)), static_cast<u8>(rng.range(0, 255))}); }
+                return v;
+            }()](u32 bx, u32 by, u32 x, u32 y) { return colours[(by * 8 + bx) * 2 + ((bx + by) % 2 == 0 ? x / 2 : (x / 2 + y / 2) % 2)]; }),
+        // A shallow ramp.
+        make_blocks(16, 4, [](u32 bx, u32 by, u32 x, u32 y) {
+            const auto v = static_cast<u8>(96 + (bx * 4 + x) / 6 + by);
+            return std::array<u8, 3>{v, static_cast<u8>(v + y / 2), static_cast<u8>(200 - v / 2)};
+        }),
+        // Noise.
+        make_blocks(8, 8, [&](u32, u32, u32, u32) {
+            return std::array<u8, 3>{static_cast<u8>(rng.range(0, 255)), static_cast<u8>(rng.range(0, 255)), static_cast<u8>(rng.range(0, 255))};
+        }),
+    };
+    // Uniform weights (the error over RGBA) and alpha weight 0 (over RGB).
+    for(const u32 channels : {4u, 3u}) {
+        CAPTURE(channels);
+        const std::array<f32, 4> weights = {1, 1, 1, channels == 4 ? 1.0f : 0.0f};
+        for(std::size_t n = 0; n < images.size(); ++n) {
+            CAPTURE(n);
+            const Image& image = images[n];
+            std::vector<f64> previous;
+            for(const Tier tier : slop::all_tiers) {
+                CAPTURE(std::string{slop::tier_name(tier)});
+                const auto blocks = encode(Format::BC7, image, {.tier = tier, .channel_weights = weights});
+                const std::vector<f64> errors = block_errors(image, decode(Format::BC7, blocks, image.width, image.height), 0, channels);
+                if(!previous.empty()) {
+                    std::size_t raised = 0;
+                    for(std::size_t b = 0; b < errors.size(); ++b) { raised += errors[b] > previous[b] * (1.0 + 1e-6) ? 1 : 0; }
                     CHECK(raised == 0);
                 }
                 previous = errors;

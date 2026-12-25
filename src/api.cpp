@@ -60,13 +60,6 @@ namespace slop {
             return ab * c;
         }
 
-        // BC7 block by block (BC1-BC6H go through encode_color_rows, encode_channel_rows and encode_hdr_rows).
-        void encode_block(const Surface& surface, std::size_t pitch, u32 bx, u32 by, const Settings& settings, u8* out) {
-            BlockRgba8 block{};
-            load_block_bytes(surface, pitch, bx, by, block.data());
-            encode_bc7_block(block, settings, out);
-        }
-
         // BC1, BC2 and BC3: the blocks of rows first_row .. first_row + rows - 1 in raster order, in runs of up to
         // color_run blocks, so the colour kernel fills its vectors (one block per lane) and can pack the blocks that
         // need its slower stages together. BC2's alpha is encoded block by block, BC3's once per run, by the channel
@@ -152,6 +145,31 @@ namespace slop {
                 encode_bc6h_blocks(halves.data(), count, params, out + (start * 16));
             }
         }
+
+        // BC7: the same raster order and runs, one call of the encoder per run.
+        constexpr u32 bc7_run = 256;
+
+        void encode_bc7_rows(const Surface& surface, std::size_t pitch, u32 first_row, u32 rows, u32 columns, const Settings& settings, u8* out) {
+            const std::size_t total = static_cast<std::size_t>(rows) * columns;
+            const Bc7Params params{.tier = settings.tier,
+                .weights = {settings.weights.w[0], settings.weights.w[1], settings.weights.w[2], settings.weights.w[3]},
+                .mode_mask = settings.bc7_mode_mask};
+            std::array<u32, bc7_run * 16> pixels;  // 16 KB
+            u32 bx = 0;
+            u32 by = first_row;
+            BlockRowWords source(surface, pitch, by);
+            for(std::size_t start = 0; start < total; start += bc7_run) {
+                const auto count = static_cast<u32>(total - start < bc7_run ? total - start : bc7_run);
+                for(u32 b = 0; b < count; ++b) {
+                    source.load(bx, &pixels[b * 16]);
+                    if(++bx == columns) {
+                        bx = 0;
+                        source = BlockRowWords(surface, pitch, ++by);
+                    }
+                }
+                encode_bc7_blocks(pixels.data(), count, params, out + (start * 16));
+            }
+        }
     }
 
     auto status_text(Status status) noexcept -> const char* {
@@ -229,11 +247,9 @@ namespace slop {
             encode_hdr_rows(format, surface, pitch, first_block_row, block_row_count, columns, settings, dst);
             return Status::Ok;
         }
-        for(u32 by = first_block_row; by < first_block_row + block_row_count; ++by) {
-            for(u32 bx = 0; bx < columns; ++bx, dst += block_bytes) { encode_block(surface, pitch, bx, by, settings, dst); }
-        }
+        encode_bc7_rows(surface, pitch, first_block_row, block_row_count, columns, settings, dst);
         return Status::Ok;
     }
 
-    auto version() noexcept -> const char* { return "0.5.0"; }
+    auto version() noexcept -> const char* { return "0.6.0"; }
 }

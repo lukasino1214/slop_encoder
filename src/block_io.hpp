@@ -35,19 +35,6 @@ namespace slop::detail {
         return a;
     }
 
-    // RGBA8 (unorm or snorm bytes, unchanged) into 64 bytes.
-    inline void load_block_bytes(const Surface& s, std::size_t pitch, u32 bx, u32 by, u8* out64) {
-        const auto* base = static_cast<const u8*>(s.pixels);
-        const BlockAddress a = block_address(s, pitch, bx, by, 4);
-        if(a.interior) {
-            for(u32 row = 0; row < 4; ++row) { std::memcpy(out64 + row * 16, base + a.row_offset[row] + a.column_offset[0], 16); }
-            return;
-        }
-        for(u32 row = 0; row < 4; ++row) {
-            for(u32 col = 0; col < 4; ++col) { std::memcpy(out64 + (row * 4 + col) * 4, base + a.row_offset[row] + a.column_offset[col], 4); }
-        }
-    }
-
     // The RGBA8 blocks (unorm or snorm bytes, unchanged) of one block row, as 16 words each with R in the low byte: the
     // input of the colour kernel and the channel encoder. The 4 (edge-clamped) pixel rows are found once per block row.
     struct BlockRowWords {

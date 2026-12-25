@@ -312,6 +312,7 @@ namespace slopbench {
                         .format = tc.format,
                         .surface = SurfaceRgba8{.pixels = padded.data.data(), .width = padded.width, .height = padded.height, .row_pitch = padded.row_pitch_bytes()},
                         .srgb = false,
+                        .has_alpha = has_alpha(padded),  // as a run sets it (its alpha is measured below)
                     };
                     std::vector<u8> blocks(compressed_size(tc.format, padded.width, padded.height));
                     auto encoded = slop->encode(input, preset, blocks);
