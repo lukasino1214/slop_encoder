@@ -6,6 +6,7 @@ library starts deliberately simple, and every later improvement is measured with
 
 ```
 include/slop/bc.hpp   the whole public interface (C++20, no dependencies)
+include/slop/bc1_cuda.hpp   the optional BC1 encoder for NVIDIA GPUs (target slop::cuda)
 src/                  the library (C++26 inside, no allocation, no threads; one private header-only dependency, xsimd)
 bench/                slopbench: corpus scanning, timing, metrics, reports, reference-encoder adapters
 tests/                library unit tests (doctest) and a C++20-only header check
@@ -231,6 +232,63 @@ Speed of the BC1 kernels, in Mpix/s, with 0.3.0 in brackets (the same bytes):
 
 The perceptual metric keeps the float error, so it gains less.
 
+BC1 on NVIDIA GPUs (`slop::cuda`, optional; see `SLOP_CUDA` under Building):
+
+```cpp
+#include <slop/bc1_cuda.hpp>
+
+slop::gpu::Bc1Encoder encoder;                                      // owns its working memory; reuse it
+encoder.encode(surface, out, {.tier = slop::Tier::High});           // host to host: upload, encode, read back
+encoder.encode_device(gpu_surface, gpu_out, {.tier = slop::Tier::High}, stream);  // in GPU memory, asynchronous
+```
+
+- It gives the bytes of `slop::encode(Format::BC1, ...)` at every tier, with every option, size and pitch (channel
+  weights up to 1e30). So the quality is that of the CPU tiers, and a texture can be encoded on either.
+- The header needs no CUDA headers. Errors are a `Status` here too: a failed CUDA call is `Status::GpuError`, and
+  `last_error_text()` says which. `reserve()` allocates ahead. The working memory is at most 151 MB (Production, from
+  16 Mpix on); Realtime and Fast need none.
+
+How it runs:
+- One block per thread, with the CPU kernel's stages in the same order (`src/cuda/`). The compiler may not fuse
+  multiply-adds, and division, square root and denormals are IEEE, so the floats round as on the CPU.
+- Realtime and Fast are one kernel. The slower tiers are a kernel per stage, each over a list of just the blocks that
+  need it. The lengths of the lists stay on the GPU, so no stage waits for the host.
+- The cluster fit has up to 969 splits per block to score, which is where the time goes. The least squares endpoints
+  before quantization give each split a lower bound on its error, in a few operations. Only the splits whose bound is
+  below the best error so far are scored exactly: 25 to 440 per scan, depending on the image. The best split stays the
+  same, as the bound has a margin for rounding.
+- The number of splits left differs from block to block, which would leave most lanes of a warp idle. So a warp takes 32
+  blocks, tests their bounds in step, and puts the splits that pass in a pool in shared memory. Every lane then scores
+  from the pool, whichever block a split is of.
+
+On the 74 BC1 images (photo, albedo, normal, orm; 323 Mpix), uniform metric, on a GeForce RTX 4080 SUPER, with texbench's
+results for NVTT 3 and Compressonator:
+
+| Encoder | GPU Mpix/s | host to host | PSNR | PSNR-Y | SSIM |
+|---|---|---|---|---|---|
+| slop_cuda Realtime | 81,345 | 3,921 | 36.93 | 38.66 | 0.9621 |
+| slop_cuda Fast | 47,554 | 3,833 | 37.13 | 38.81 | 0.9625 |
+| slop_cuda Balanced | 8,731 | 2,844 | 37.39 | 38.99 | 0.9629 |
+| slop_cuda High | 2,559 | 1,589 | 37.52 | 39.06 | 0.9632 |
+| slop_cuda Production | 792 | 666 | 37.53 | 39.06 | 0.9633 |
+| nvtt3 fastest | 3,150 | 907 | 36.77 | 38.45 | 0.9593 |
+| nvtt3 normal | 444 | 330 | 37.43 | 38.97 | 0.9629 |
+| nvtt3 production | 356 | 279 | 37.44 | 38.96 | 0.9628 |
+| cmp_ocl q0.1 | 111,793 (kernels only) | 982 | 33.09 | 34.86 | 0.9289 |
+| cmp_ocl q1.0 | 2,682 (kernels only) | 718 | 36.47 | 38.00 | 0.9588 |
+
+- Every slop tier is on the speed/PSNR front, with cmp_ocl q0.1, which is faster than Realtime but 3.8 dB below it.
+  Realtime beats NVTT's fastest by 0.16 dB at 26× its speed, and High its production by 0.08 dB at 7×. Balanced is
+  0.05 dB below NVTT's normal, at 20× its speed.
+- By category it is closer in places: on albedo, Realtime is 0.07 dB below NVTT's fastest; on photos they are equal.
+- The rivals' numbers are from texbench's run of 24 December 2026, not the same session: the same GPU, driver
+  (621.40), images and timing method. The GPU was idle at the start of that run, and 5% busy at the start of this one.
+- cmp_ocl's GPU times are its kernels' own timestamps. The others include the launch and the wait for the GPU,
+  which weigh on small images: on the 0.4 Mpix photos Realtime runs at 28,957 Mpix/s, not 81,345.
+- From host to host the PCIe copies limit Realtime and Fast.
+- With the perceptual metric (42 images) High runs at 2,467 Mpix/s with a PSNR-Y of 40.01 dB, NVTT's normal at 435 with
+  39.71.
+
 How BC4, BC5 and BC3 alpha run:
 - The same way as BC1–BC3: a kernel for each instruction set (SSE4.2, AVX2, AVX-512 and AVX-512 VNNI on x86-64, and
   AVX-VNNI; the compiler's default elsewhere), picked at run time. Every kernel gives the bytes of 0.4.0's scalar
@@ -437,7 +495,7 @@ Requires CMake ≥ 4.0, Ninja, and Clang (clang-cl on Windows), MSVC or GCC. ISP
 ```powershell
 cmake --preset clang-x86_64-windows-msvc
 cmake --build --preset clang-x86_64-windows-msvc-release
-ctest --preset clang-x86_64-windows-msvc-release   # slop_tests, slop_kernel_tests, slop_bc6h_tests, slop_bc7_tests, slop_kernel_objects, api_cxx20, slopbench selftest
+ctest --preset clang-x86_64-windows-msvc-release   # slop_tests, slop_kernel_tests, slop_cuda_tests, slop_bc6h_tests, slop_bc7_tests, slop_kernel_objects, api_cxx20, slopbench selftest
 ```
 
 Dependencies are fetched with CPM into `.cache/CPM` and pinned to tags or commits.
@@ -449,9 +507,12 @@ Dependencies are fetched with CPM into `.cache/CPM` and pinned to tags or commit
 | `SLOP_BUILD_TESTS` | ON | build the unit tests |
 | `SLOP_WITH_<NAME>` | ON | build one reference: `ETCPAK`, `ISPC_TC`, `RGBCX`, `ZAP`, `BASISU_BC7F`, `BC7E` |
 | `SLOP_ISPC_TARGETS` | see deps.cmake | ISPC instruction sets |
+| `SLOP_CUDA` | ON where nvcc works (OFF with the clang-cxx26 preset) | build the CUDA BC1 encoder (`slop_cuda`), its tests and `slopbench gpu`. Needs the CUDA toolkit; on Windows also Visual Studio, whose cl.exe nvcc uses for the host code |
+| `CMAKE_CUDA_ARCHITECTURES` | native | the GPUs to compile for: those in this machine. Name them for a binary that runs elsewhere, e.g. `75;80;86;89` |
 | `SLOP_KERNEL_PROFILE` | OFF | count time-stamp cycles per stage of the BC1–BC7 kernels, printed by `slopbench kernels` (slower) |
 
-The library target is `slop_coder`, with the alias `slop::coder`.
+The library target is `slop_coder`, with the alias `slop::coder`. The CUDA encoder is `slop_cuda`, alias `slop::cuda`;
+it links `slop::coder`, which never needs CUDA itself. As a subproject, slop_coder builds it only with `SLOP_CUDA=ON`.
 
 ## Test images
 
@@ -490,6 +551,8 @@ python tools/summarize.py results/<run>.csv ../benchmark_texture/result.csv   # 
 & $sb kernels --assets assets_quick --modes bc4,bc5,bc3a   # the BC4/BC5 channel kernels (and BC3's alpha)
 & $sb kernels --assets assets_quick --modes bc6h,bc6hs     # the BC6H kernels (UF16, SF16) and the scalar encoder
 & $sb kernels --assets assets_quick --modes bc7,bc7a       # the BC7 kernels (sources without alpha, with alpha) and the scalar encoder
+& $sb gpu                                    # the CUDA BC1 encoder, into results/gpu-<timestamp>.csv
+python tools/summarize.py results/gpu-<run>.csv ../benchmark_texture/results/gpu-<run>.csv   # with texbench's GPU results
 ```
 
 - Every encode runs on one pinned thread and is timed for at least 1 s and 5 runs. The median is reported.
@@ -497,6 +560,10 @@ python tools/summarize.py results/<run>.csv ../benchmark_texture/result.csv   # 
   `result.csv` (in the sibling `benchmark_texture` checkout) has every encoder of the wider survey on the same corpus,
   the slow high-quality ones (nvtt3, cvtt, cmp) too, with the same quality columns. Rows that miss some images of
   their group (texbench's dxtex ran on one image) are marked `-` and left out of the front.
+- `gpu` times as texbench does for its GPU encoders: 3 warm-ups, then at least 20 runs and 1 s (at most 1000 runs),
+  medians. GPU time is from GPU memory to GPU memory, by the host clock between two syncs. Wall time is from host memory
+  to host memory. It also compares every result with the CPU encoder's bytes, outside the timers, and fails when they
+  differ. `summarize.py` does not mix CPU and GPU files.
 - Results whose encoder used other threads are flagged `[MT]`.
 - `-j N` runs N single-threaded worker processes, each on its own physical core.
 - `--resume latest` continues an interrupted run.

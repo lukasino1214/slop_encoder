@@ -1,4 +1,5 @@
 #include <run/corpus.hpp>
+#include <run/gpu_runner.hpp>
 #include <run/kernels.hpp>
 #include <run/parallel.hpp>
 #include <run/report.hpp>
@@ -7,6 +8,8 @@
 #include <encoders/registry.hpp>
 #include <image/image.hpp>
 #include <platform/platform.hpp>
+
+#include <slop/bc.hpp>
 
 #include <cxxopts.hpp>
 #include <fmt/ranges.h>
@@ -162,11 +165,9 @@ namespace {
         return failures == 0 ? 0 : 1;
     }
 
-    auto command_run(const cxxopts::ParseResult& args, const std::filesystem::path& assets, std::span<const std::string> argument_list) -> i32 {
-        std::string command_line;
-        for(const auto& arg : argument_list) { command_line += (command_line.empty() ? "" : " ") + arg; }
-        RunOptions options;
-        if(args.count("encoders") > 0) { options.encoders = split_list(args["encoders"].as<std::string>()); }
+    // The options run and gpu share: which images and presets, how long to time, what to measure. False (with a message)
+    // when one is wrong.
+    auto parse_selection(const cxxopts::ParseResult& args, RunOptions& options) -> bool {
         if(args.count("presets") > 0) { options.presets = split_list(args["presets"].as<std::string>()); }
         if(args.count("categories") > 0) { options.categories = split_list(args["categories"].as<std::string>()); }
         if(args.count("formats") > 0) {
@@ -174,21 +175,15 @@ namespace {
                 const auto format = parse_format(text);
                 if(!format) {
                     fmt::println(stderr, "unknown format '{}' (bc1, bc2, bc3, bc4, bc5, bc6h, bc7)", text);
-                    return 1;
+                    return false;
                 }
                 options.formats.push_back(*format);
-            }
-        }
-        for(const auto& name : options.encoders) {
-            if(find_encoder(name) == nullptr) {
-                fmt::println(stderr, "unknown encoder '{}' (see `slopbench list`)", name);
-                return 1;
             }
         }
         for(const auto& id : options.categories) {
             if(find_category(id) == nullptr) {
                 fmt::println(stderr, "unknown category '{}' (see `slopbench list`)", id);
-                return 1;
+                return false;
             }
         }
         if(args.count("filter") > 0) {
@@ -196,7 +191,7 @@ namespace {
                 options.filter = std::regex{args["filter"].as<std::string>(), std::regex::icase};
             } catch(const std::regex_error& error) {
                 fmt::println(stderr, "bad --filter: {}", error.what());
-                return 1;
+                return false;
             }
         }
         if(args.count("weighting") > 0) {
@@ -209,7 +204,7 @@ namespace {
                     options.perceptual = true;
                 } else {
                     fmt::println(stderr, "unknown weighting '{}' (uniform, perceptual)", text);
-                    return 1;
+                    return false;
                 }
             }
         }
@@ -221,7 +216,7 @@ namespace {
             auto metrics = skip_metrics(args["skip-metrics"].as<std::string>());
             if(!metrics) {
                 fmt::println(stderr, "bad --skip-metrics: {}", metrics.error());
-                return 1;
+                return false;
             }
             options.metrics = *metrics;
         }
@@ -229,7 +224,22 @@ namespace {
         options.bad_block_db = args["bad-block-db"].as<f64>();
         if(!(options.flip_ppd >= 0.0f) || !std::isfinite(options.flip_ppd)) {
             fmt::println(stderr, "bad --flip-ppd: must be >= 0 (0 = FLIP's default)");
-            return 1;
+            return false;
+        }
+        return true;
+    }
+
+    auto command_run(const cxxopts::ParseResult& args, const std::filesystem::path& assets, std::span<const std::string> argument_list) -> i32 {
+        std::string command_line;
+        for(const auto& arg : argument_list) { command_line += (command_line.empty() ? "" : " ") + arg; }
+        RunOptions options;
+        if(args.count("encoders") > 0) { options.encoders = split_list(args["encoders"].as<std::string>()); }
+        if(!parse_selection(args, options)) { return 1; }
+        for(const auto& name : options.encoders) {
+            if(find_encoder(name) == nullptr) {
+                fmt::println(stderr, "unknown encoder '{}' (see `slopbench list`)", name);
+                return 1;
+            }
         }
 
         auto images = scan_corpus(assets);
@@ -456,6 +466,122 @@ namespace {
         fmt::println("\n{} results ({} new) in {:.1f} s -> {}", all.size(), new_results, wall, path_to_utf8(csv_path));
         return interrupted ? 130 : 0;
     }
+
+#if defined(SLOPBENCH_CUDA)
+    auto command_gpu(const cxxopts::ParseResult& args, const std::filesystem::path& assets, std::span<const std::string> argument_list) -> i32 {
+        for(const char* option : {"encoders", "jobs", "resume", "worker-cpu"}) {
+            if(args.count(option) > 0) {
+                fmt::println(stderr, "--{} is not an option of slopbench gpu (one encoder, one job at a time)", option);
+                return 1;
+            }
+        }
+        RunOptions options;
+        if(!parse_selection(args, options)) { return 1; }
+        if(!options.formats.empty() && options.formats != std::vector{BcFormat::BC1}) {
+            fmt::println(stderr, "slopbench gpu encodes bc1 only");
+            return 1;
+        }
+        for(const auto& preset : options.presets) {
+            if(std::ranges::none_of(slop::all_tiers, [&preset](slop::Tier tier) { return preset == slop::tier_name(tier); })) {
+                fmt::println(stderr, "unknown preset '{}' (realtime, fast, balanced, high, production)", preset);
+                return 1;
+            }
+        }
+        // texbench's settings for GPU runs, and only the metrics its GPU rows have.
+        if(args.count("min-runs") == 0) { options.min_runs = 20; }
+        options.metrics = MetricSet{.ssim = options.metrics.ssim, .msssim = false, .blocks = false, .flip = false, .deltae = false};
+
+        const auto gpu = open_gpu();
+        if(!gpu) {
+            fmt::println(stderr, "{}", gpu.error());
+            return 1;
+        }
+        auto images = scan_corpus(assets);
+        if(!images) {
+            fmt::println(stderr, "{}", images.error());
+            return 1;
+        }
+        options.cpu = args["core"].as<u32>();
+        RunMetadata metadata;
+        metadata.started = timestamp_iso();
+        metadata.cpu = platform::cpu_name();
+        metadata.core = options.cpu;
+        metadata.logical_cores = platform::logical_core_count();
+        metadata.pin_problems = platform::pin_benchmark_thread(options.cpu);
+        metadata.os = platform::os_name();
+        metadata.compiler = std::string{platform::compiler()};
+        metadata.flags = platform::compile_flags();
+        metadata.build_type = std::string{platform::build_type()};
+#if defined(SLOP_SOURCE_DIR)
+        metadata.git_revision = platform::git_revision(SLOP_SOURCE_DIR);
+#endif
+        for(const auto& arg : argument_list) { metadata.command_line += (metadata.command_line.empty() ? "" : " ") + arg; }
+        metadata.min_runs = options.min_runs;
+        metadata.min_time = options.min_time;
+        metadata.encoders.emplace_back("slop_cuda", slop::version());
+        metadata.gpu_json = gpu_json(*gpu);
+
+        fmt::println("slopbench gpu: {} (driver {}, CUDA {}, compute capability {}), host thread on core {} of {}, {} {}", gpu->name, gpu->driver, gpu->cuda, gpu->capability, options.cpu,
+            metadata.cpu, metadata.compiler, metadata.build_type);
+        if(!metadata.pin_problems.empty()) { fmt::println("warning: {}", metadata.pin_problems); }
+        if(metadata.build_type != "Release" && metadata.build_type != "RelWithDebInfo") {
+            fmt::println("warning: this is a {} build; timings are not representative", metadata.build_type);
+        }
+        if(!gpu->load_available) {
+            fmt::println("note: cannot read the GPU load");
+        } else if(gpu->utilization > gpu_busy_percent) {
+            std::string who;
+            for(const auto& p : gpu->processes) {
+                if(p.sm_percent > 0) { who += fmt::format("{}{} ({}%)", who.empty() ? ": " : ", ", p.name, p.sm_percent); }
+            }
+            fmt::println("warning: the GPU is {}% busy before the run starts{}; close other GPU programs for stable timings", gpu->utilization, who);
+        }
+
+        const std::filesystem::path csv_path = utf8_to_path(args["out"].as<std::string>()) / ("gpu-" + timestamp_for_file_name() + ".csv");
+        auto json_path = csv_path;
+        json_path.replace_extension(".json");
+        GpuCsvReport csv{csv_path};
+        if(!csv.ok()) {
+            fmt::println(stderr, "cannot write {}", path_to_utf8(csv_path));
+            return 1;
+        }
+        (void)write_metadata(json_path, metadata, 0, 0.0);
+
+        const auto start = std::chrono::steady_clock::now();
+        usize finished = 0;
+        usize total = 0;
+        const GpuRunCallbacks callbacks{
+            .result =
+                [&](const GpuResult& result) {
+                    csv.add(result);
+                    fmt::println("[{}/{}] {}", finished, total, format_gpu_progress(result));
+                    std::fflush(stdout);
+                },
+            .progress =
+                [&](usize done, usize count) {
+                    finished = done;
+                    total = count;
+                },
+            .note =
+                [](std::string_view text) {
+                    fmt::println("{}", text);
+                    std::fflush(stdout);
+                },
+        };
+        const GpuRun run = run_gpu_benchmark(*images, options, *gpu, callbacks);
+        const f64 wall = std::chrono::duration<f64>(std::chrono::steady_clock::now() - start).count();
+        if(auto written = write_metadata(json_path, metadata, run.results.size(), wall); !written) { fmt::println(stderr, "{}", written.error()); }
+        if(run.results.empty()) {
+            fmt::println("No results: no BC1 image matched (see `slopbench list`).");
+            return 1;
+        }
+        fmt::print("{}", format_gpu_summary(run.results));
+        fmt::println("\n{} results in {:.1f} s -> {}", run.results.size(), wall, path_to_utf8(csv_path));
+        fmt::println("{}", run.mismatches == 0 ? std::string{"every result has the bytes of the CPU encoder"} : fmt::format("ERROR: {} results differ from the CPU encoder", run.mismatches));
+        if(run.failures > 0) { fmt::println("ERROR: {} jobs failed", run.failures); }
+        return run.mismatches == 0 && run.failures == 0 ? 0 : 1;
+    }
+#endif
 }
 
 auto main(int argc, char** argv) -> i32 {
@@ -464,10 +590,10 @@ auto main(int argc, char** argv) -> i32 {
 #endif
     try {
         cxxopts::Options parser("slopbench", "Single-threaded CPU benchmark of the slop BCn encoder against reference encoders: speed and quality (PSNR, SSIM, MS-SSIM, worst blocks, FLIP, CIEDE2000, angular error)");
-        parser.positional_help("<run|list|corpus|selftest|kernels>");
+        parser.positional_help("<run|list|corpus|selftest|kernels|gpu>");
         // clang-format off
         parser.add_options()
-            ("command", "run, list, corpus (decode and describe every image), selftest, or kernels (the BC1-BC3 colour, BC4/BC5 channel, BC6H and BC7 kernels of every instruction set on the corpus blocks)", cxxopts::value<std::string>()->default_value("list"), "<command>")
+            ("command", "run, list, corpus (decode and describe every image), selftest, kernels (the BC1-BC3 colour, BC4/BC5 channel, BC6H and BC7 kernels of every instruction set on the corpus blocks), or gpu (the CUDA BC1 encoder, in builds with SLOP_CUDA)", cxxopts::value<std::string>()->default_value("list"), "<command>")
             ("assets", "Corpus folder with one subfolder per category", cxxopts::value<std::string>(), "<folder>")
             ("encoders", "Comma-separated encoders (default: all)", cxxopts::value<std::string>(), "<list>")
             ("presets", "Comma-separated presets (default: every preset of each encoder)", cxxopts::value<std::string>(), "<list>")
@@ -517,6 +643,14 @@ auto main(int argc, char** argv) -> i32 {
         if(command == "selftest") { return run_selftest() == 0 ? 0 : 1; }
         if(command == "corpus") { return command_corpus(assets); }
         if(command == "run") { return command_run(result, assets, args); }
+        if(command == "gpu") {
+#if defined(SLOPBENCH_CUDA)
+            return command_gpu(result, assets, args);
+#else
+            fmt::println(stderr, "this build has no CUDA encoder (CMake option SLOP_CUDA)");
+            return 1;
+#endif
+        }
         if(command == "kernels") {
             KernelBenchOptions options;
             options.assets = assets;

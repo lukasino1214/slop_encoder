@@ -5,6 +5,25 @@
 #include "block_io.hpp"
 
 namespace slop {
+    namespace detail {
+        // Rec. 709 luma weights, scaled so the three sum to 3 like the uniform weights.
+        constexpr std::array<f32, 3> perceptual_rgb = {0.2126f * 3.0f, 0.7152f * 3.0f, 0.0722f * 3.0f};
+
+        auto make_settings(const EncodeOptions& options) -> Settings {
+            Settings s;
+            s.tier = static_cast<u8>(options.tier) > static_cast<u8>(Tier::Production) ? Tier::Production : options.tier;
+            for(u32 c = 0; c < 4; ++c) {
+                const f32 w = options.channel_weights[c];
+                s.weights.w[c] = (std::isfinite(w) && w > 0.0f) ? w : 0.0f;
+                if(options.metric == ErrorMetric::Perceptual && c < 3) { s.weights.w[c] *= perceptual_rgb[c]; }
+            }
+            s.bc1_allow_three_color = options.bc1_allow_three_color;
+            s.bc1_alpha_threshold = options.bc1_alpha_threshold;
+            s.bc7_mode_mask = options.bc7_mode_mask;
+            return s;
+        }
+    }
+
     namespace {
         using namespace detail;
 
@@ -26,23 +45,6 @@ namespace slop {
         }};
 
         constexpr std::array<const char*, all_tiers.size()> tier_names = {"realtime", "fast", "balanced", "high", "production"};
-
-        // Rec. 709 luma weights, scaled so the three sum to 3 like the uniform weights.
-        constexpr std::array<f32, 3> perceptual_rgb = {0.2126f * 3.0f, 0.7152f * 3.0f, 0.0722f * 3.0f};
-
-        [[nodiscard]] auto make_settings(const EncodeOptions& options) -> Settings {
-            Settings s;
-            s.tier = static_cast<u8>(options.tier) > static_cast<u8>(Tier::Production) ? Tier::Production : options.tier;
-            for(u32 c = 0; c < 4; ++c) {
-                const f32 w = options.channel_weights[c];
-                s.weights.w[c] = (std::isfinite(w) && w > 0.0f) ? w : 0.0f;
-                if(options.metric == ErrorMetric::Perceptual && c < 3) { s.weights.w[c] *= perceptual_rgb[c]; }
-            }
-            s.bc1_allow_three_color = options.bc1_allow_three_color;
-            s.bc1_alpha_threshold = options.bc1_alpha_threshold;
-            s.bc7_mode_mask = options.bc7_mode_mask;
-            return s;
-        }
 
         // Bytes from one row of pixels to the next, or 0 when the surface is unusable.
         [[nodiscard]] auto effective_pitch(const Surface& surface) -> std::size_t {
@@ -183,6 +185,7 @@ namespace slop {
         case Status::OutputTooSmall: return "output too small";
         case Status::InvalidRange: return "block rows outside the surface";
         case Status::UnsupportedCpu: return "BC1-BC5 need a CPU with SSE4.2";
+        case Status::GpuError: return "no usable CUDA device, or a CUDA call failed";
         }
         return "unknown status";
     }

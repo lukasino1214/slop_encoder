@@ -67,6 +67,12 @@ namespace slopbench {
             "mpsnr,log_rmse,hdr_rmse,"
             "block_psnr_p1,block_psnr_min,bad_block_share,msssim,flip_mean,flip_p99,de00_mean,de00_p99,"
             "deflate_bytes,deflate_bpp,cpu";
+
+        constexpr std::string_view gpu_csv_header =
+            "image,category,width,height,format,encoder,preset,weighting,backend,device,gpu_timer,"
+            "gpu_ms_min,gpu_ms_median,gpu_ms_mean,mpix_s_gpu,gpu_runs,wall_ms_min,wall_ms_median,wall_ms_mean,mpix_s_wall,wall_runs,host_cpu,"
+            "psnr,psnr_r,psnr_g,psnr_b,psnr_a,psnr_y,mse,rmse,ssim,ang_mean,ang_rms,ang_p99,ang_max,mpsnr,log_rmse,hdr_rmse,"
+            "deflate_bytes,deflate_bpp,event_ms_median";
     }
 
     struct CsvReport::Impl {
@@ -294,12 +300,13 @@ namespace slopbench {
             "  \"jobs\": {},\n"
             "  \"worker_cpus\": [{}],\n"
             "  \"encoders\": [{}\n  ],\n"
+            "{}"
             "  \"results\": {},\n"
             "  \"wall_time_s\": {:.1f}\n"
             "}}\n",
             json_string(m.started), json_string(m.cpu), m.core, m.logical_cores, json_string(m.pin_problems), json_string(m.os), json_string(m.compiler),
             json_string(m.flags), json_string(m.build_type), json_string(m.git_revision), json_string(m.command_line), m.min_runs, m.min_time, resumed, m.jobs, worker_cpus, encoders,
-            result_count, wall_seconds);
+            m.gpu_json.empty() ? std::string{} : fmt::format("  \"gpu\": {},\n", m.gpu_json), result_count, wall_seconds);
         std::ofstream file{json_path, std::ios::trunc};
         file << text;
         if(!file) { return std::unexpected{fmt::format("cannot write {}", path_to_utf8(json_path))}; }
@@ -408,6 +415,88 @@ namespace slopbench {
         out += "Mpix/s = total pixels / total median encode time. PSNR in dB (BC6H: mPSNR, marked m). Pooled = PSNR of the pixel-weighted mean MSE.\n"
                "PSNR-Y = mean luma PSNR (RGB formats). block p1 = mean of each image's 1st-percentile 4x4-block PSNR. FLIP (lower is better) and\n"
                "dE00 (CIEDE2000) = means over sRGB colour images. deflate = bits per pixel after deflate (pooled). +p = perceptual weighting.\n";
+        return out;
+    }
+
+    GpuCsvReport::GpuCsvReport(const std::filesystem::path& csv_path) {
+        std::error_code error;
+        std::filesystem::create_directories(csv_path.parent_path(), error);
+        file.open(csv_path, std::ios::trunc);
+        if(file) { file << gpu_csv_header << '\n' << std::flush; }
+    }
+
+    void GpuCsvReport::add(const GpuResult& r) {
+        const auto& q = r.ldr;
+        file << fmt::format("{},{},{},{},{},{},{},{},CUDA,{},host-sync,", csv_field(r.image), csv_field(r.category), r.width, r.height, format_info(r.format).id, csv_field(r.encoder),
+            csv_field(r.preset), r.weighting(), csv_field(r.device));
+        file << fmt::format("{},{},{},{},{},{},{},{},{},{},{},", number(r.gpu_ms_min), number(r.gpu_ms_median), number(r.gpu_ms_mean), number(r.mpix_s_gpu, 3), r.gpu_runs,
+            number(r.wall_ms_min), number(r.wall_ms_median), number(r.wall_ms_mean), number(r.mpix_s_wall, 3), r.wall_runs, number(r.host_cpu, 4));
+        file << fmt::format("{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n", number(q.psnr), number(q.channel_psnr[0]), number(q.channel_psnr[1]), number(q.channel_psnr[2]),
+            number(q.channel_psnr[3]), number(q.psnr_y), number(q.mse), number(q.rmse), number(r.ssim, 6), number(r.ang_mean), number(r.ang_rms), number(r.ang_p99), number(r.ang_max),
+            number(r.mpsnr), number(r.log_rmse, 6), number(r.hdr_rmse, 6), r.deflate_bytes, number(r.deflate_bpp, 4), number(r.event_ms_median));
+        file.flush();
+    }
+
+    auto gpu_json(const GpuInfo& gpu) -> std::string {
+        std::string processes;
+        for(const auto& p : gpu.processes) {
+            processes += fmt::format("{}{{\"pid\": {}, \"name\": {}, \"sm_percent\": {}}}", processes.empty() ? "" : ", ", p.pid, json_string(p.name), p.sm_percent);
+        }
+        return fmt::format("{{\"name\": {}, \"nvml_driver\": {}, \"cuda\": {}, \"compute_capability\": {}, \"vram_mb\": {}, \"load_at_start\": {}}}", json_string(gpu.name),
+            json_string(gpu.driver), json_string(gpu.cuda), json_string(gpu.capability), gpu.vram_bytes / (1024 * 1024),
+            gpu.load_available ? fmt::format("{{\"utilization_percent\": {}, \"processes\": [{}]}}", gpu.utilization, processes) : std::string{"null"});
+    }
+
+    auto format_gpu_progress(const GpuResult& r) -> std::string {
+        return fmt::format("{:<5} {:<24} gpu {:>8.3f} ms {:>8.0f} Mpix/s  events {:>8.3f} ms  wall {:>8.3f} ms {:>7.0f} Mpix/s  PSNR {} dB  {}", format_info(r.format).name, r.label(), r.gpu_ms_median,
+            r.mpix_s_gpu, r.event_ms_median, r.wall_ms_median, r.mpix_s_wall, number(r.ldr.psnr, 2), r.image);
+    }
+
+    auto format_gpu_summary(std::span<const GpuResult> results) -> std::string {
+        struct Group {
+            std::string label;
+            usize images = 0;
+            f64 mpix = 0;
+            f64 gpu_seconds = 0;
+            f64 event_seconds = 0;
+            f64 wall_seconds = 0;
+            f64 psnr = 0;
+            usize psnr_count = 0;
+            f64 psnr_y = 0;
+            usize psnr_y_count = 0;
+            f64 mse_mpix = 0;
+        };
+        std::map<std::pair<bool, usize>, Group> groups;  // weighting, then the order the presets ran in
+        std::map<std::string, usize> order;
+        for(const auto& r : results) {
+            Group& g = groups[{r.perceptual, order.try_emplace(r.preset, order.size()).first->second}];
+            const f64 mpix = s_cast<f64>(r.width) * r.height / 1e6;
+            g.label = r.label();
+            g.images += 1;
+            g.mpix += mpix;
+            g.gpu_seconds += r.gpu_ms_median / 1000.0;
+            g.event_seconds += r.event_ms_median / 1000.0;
+            g.wall_seconds += r.wall_ms_median / 1000.0;
+            g.mse_mpix += r.ldr.mse * mpix;
+            if(std::isfinite(r.ldr.psnr)) {
+                g.psnr += r.ldr.psnr;
+                g.psnr_count += 1;
+            }
+            if(std::isfinite(r.ldr.psnr_y)) {
+                g.psnr_y += r.ldr.psnr_y;
+                g.psnr_y_count += 1;
+            }
+        }
+        std::string out = fmt::format("\n{:<26} {:>6} {:>12} {:>12} {:>12} {:>10} {:>12} {:>8}\n", "encoder:preset", "images", "GPU Mpix/s", "event Mpix/s", "wall Mpix/s", "PSNR mean",
+            "PSNR pooled", "PSNR-Y");
+        out += std::string(105, '-') + "\n";
+        for(const auto& [key, g] : groups) {
+            out += fmt::format("{:<26} {:>6} {:>12.0f} {:>12.0f} {:>12.0f} {:>10} {:>12} {:>8}\n", g.label, g.images, g.mpix / g.gpu_seconds, g.mpix / g.event_seconds, g.mpix / g.wall_seconds,
+                g.psnr_count > 0 ? number(g.psnr / s_cast<f64>(g.psnr_count), 3) : std::string{}, number(psnr_from_mse(g.mse_mpix / g.mpix), 3),
+                g.psnr_y_count > 0 ? number(g.psnr_y / s_cast<f64>(g.psnr_y_count), 3) : std::string{});
+        }
+        out += "Mpix/s = total pixels / total median time. GPU: device to device, the host clock between two device syncs. event: the kernels\n"
+               "between two CUDA events. wall: host to host (upload, encode, readback). +p = perceptual weighting.\n";
         return out;
     }
 

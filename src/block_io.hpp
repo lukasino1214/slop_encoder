@@ -6,16 +6,6 @@
 #include "half.hpp"
 
 namespace slop::detail {
-    [[nodiscard]] constexpr auto pixel_bytes(PixelType type) -> u32 {
-        switch(type) {
-        case PixelType::RGBA8_UNORM:
-        case PixelType::RGBA8_SNORM: return 4;
-        case PixelType::RGBA16_FLOAT: return 8;
-        case PixelType::RGBA32_FLOAT: return 16;
-        }
-        return 0;
-    }
-
     // Byte offsets of the 16 pixels of block (bx, by), edge-clamped.
     struct BlockAddress {
         std::array<std::size_t, 4> row_offset = {};

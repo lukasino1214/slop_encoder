@@ -94,6 +94,7 @@ namespace slop {
         OutputTooSmall,        // out has fewer bytes than the blocks need
         InvalidRange,          // encode_rows: rows outside the surface
         UnsupportedCpu,        // BC1-BC5 on an x86-64 CPU without SSE4.2 (made before about 2013)
+        GpuError,              // slop::gpu only (slop/bc1_cuda.hpp): no usable CUDA device, or a CUDA call failed
     };
 
     struct FormatInfo {

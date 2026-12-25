@@ -54,6 +54,17 @@ namespace slop::detail {
         u8 bc1_alpha_threshold = 0;
         u8 bc7_mode_mask = 0xFF;
     };
+    [[nodiscard]] auto make_settings(const EncodeOptions& options) -> Settings;  // src/api.cpp; also for slop::gpu
+
+    [[nodiscard]] constexpr auto pixel_bytes(PixelType type) -> u32 {
+        switch(type) {
+        case PixelType::RGBA8_UNORM:
+        case PixelType::RGBA8_SNORM: return 4;
+        case PixelType::RGBA16_FLOAT: return 8;
+        case PixelType::RGBA32_FLOAT: return 16;
+        }
+        return 0;
+    }
 
     template<typename T>
     [[nodiscard]] constexpr auto clamp_to(T value, T lo, T hi) -> T {

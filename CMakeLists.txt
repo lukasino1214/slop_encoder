@@ -147,6 +147,9 @@ endif()
 slop_use_cxx26(slop_coder)
 set_project_warnings(slop_coder)
 
+# The BC1 encoder on NVIDIA GPUs (slop::cuda), when SLOP_CUDA is on.
+include(cmake/cuda.cmake)
+
 if(SLOP_BUILD_BENCH OR SLOP_BUILD_TESTS)
     include(cmake/deps.cmake)
 endif()
@@ -171,6 +174,7 @@ if(SLOP_BUILD_BENCH)
         "bench/metrics/deltae.cpp"
         "bench/metrics/flip.cpp"
         "bench/run/corpus.cpp"
+        "bench/run/measure.cpp"
         "bench/run/runner.cpp"
         "bench/run/parallel.cpp"
         "bench/run/dashboard.cpp"
@@ -216,6 +220,14 @@ if(SLOP_BUILD_BENCH)
         slopbench_third_party
         ${SLOP_REFERENCE_LIBRARIES}
     )
+
+    # slopbench gpu: the CUDA encoder.
+    if(SLOP_CUDA)
+        target_sources(slopbench PRIVATE "bench/run/gpu_runner.cpp")
+        target_link_libraries(slopbench PRIVATE slop::cuda CUDA::cudart_static)
+        target_include_directories(slopbench SYSTEM PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
+        target_compile_definitions(slopbench PRIVATE SLOPBENCH_CUDA=1)
+    endif()
 endif()
 
 # ---- Tests -----------------------------------------------------------------
@@ -251,6 +263,19 @@ if(SLOP_BUILD_TESTS)
         endforeach()
         target_link_libraries(slop_kernel_tests PRIVATE slop_xsimd)
         target_compile_definitions(slop_kernel_tests PRIVATE SLOP_JUDGE_TESTS=1 ${SLOP_KERNEL_DEFINITIONS})
+    endif()
+
+    # The CUDA encoder against the CPU encoder; skipped (exit code 77) on a machine without a CUDA device.
+    if(SLOP_CUDA)
+        add_executable(slop_cuda_tests "tests/cuda_tests.cpp")
+        set_project_warnings(slop_cuda_tests)
+        slop_use_cxx26(slop_cuda_tests)
+        target_link_libraries(slop_cuda_tests PRIVATE slop::cuda CUDA::cudart_static)
+        target_include_directories(slop_cuda_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_include_directories(slop_cuda_tests SYSTEM PRIVATE "${doctest_SOURCE_DIR}" ${CUDAToolkit_INCLUDE_DIRS})
+        target_compile_definitions(slop_cuda_tests PRIVATE NOMINMAX)
+        add_test(NAME slop_cuda_tests COMMAND slop_cuda_tests)
+        set_tests_properties(slop_cuda_tests PROPERTIES SKIP_RETURN_CODE 77)
     endif()
 
     # The BC6H format and encoder through the library's internal entry points (src/bc6h.hpp), checked against bcdec.

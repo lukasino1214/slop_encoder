@@ -46,3 +46,17 @@ list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES
 
 set(CMAKE_SYSTEM_NAME Windows)
 set(CMAKE_SYSTEM_PROCESSOR x86_64)
+
+# nvcc (the CUDA encoder, cmake/cuda.cmake) compiles the host half of its files with cl.exe, also when clang-cl compiles
+# the C++. CMake's checks of the CUDA compiler link with the environment of vcvars.
+find_program(SLOP_CUDA_HOST_CL cl HINTS ${MSVC_ENV_Path})
+if(SLOP_CUDA_HOST_CL)
+    set(CMAKE_CUDA_HOST_COMPILER "${SLOP_CUDA_HOST_CL}" CACHE FILEPATH "Host compiler of nvcc")
+    foreach(var ${MSVC_ENV_VAR_NAMES})
+        # vcvars.cmake keeps the path in MSVC_ENV_Path, however the environment spells it.
+        if(NOT var MATCHES "^[Pp][Aa][Tt][Hh]$")
+            set(ENV{${var}} "${MSVC_ENV_${var}}")
+        endif()
+    endforeach()
+    set(ENV{PATH} "${MSVC_ENV_Path}")
+endif()

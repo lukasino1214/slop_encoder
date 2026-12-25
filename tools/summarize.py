@@ -8,6 +8,12 @@ survey of the same images (same columns; its quality columns match slopbench's, 
 
   python tools/summarize.py results/bc45.csv ../benchmark_texture/result.csv
 
+The CSVs of `slopbench gpu` and of texbench's GPU runs (results/gpu-*.csv) merge the same way, with the columns GPU Mpix/s
+and wall Mpix/s below; the front then is that of the GPU speed. CPU and GPU files do not go into one table: their times
+measure different things.
+
+  python tools/summarize.py results/gpu-20261225-120000.csv ../benchmark_texture/results/gpu-20261224-115012.csv
+
 A row is one image, format, encoder, preset and weighting; when several files have it, the first file's row is kept.
 Columns a file lacks (texbench has no blk p1 or bad%, for example) stay blank for its rows.
 
@@ -15,6 +21,8 @@ Columns:
   images       number of images
   Mpix/s       total pixels / total median encode time (single thread)
   ms/Mpix      the inverse, handy for slow encoders
+  GPU Mpix/s   GPU files: total pixels / total median time with the surface and the blocks in GPU memory
+  wall Mpix/s  GPU files: the same from host memory to host memory (upload, encode, readback)
   PSNR mean    mean of the per-image PSNR in dB (BC6H: mPSNR); lossless images (inf) are left out of the mean
   PSNR pooled  PSNR of the pixel-weighted mean MSE over all images (LDR formats only)
   PSNR-Y       mean luma PSNR (Rec. 709 weights; RGB formats only), where perceptual weighting should win
@@ -54,6 +62,12 @@ def rows_of(path: Path):
         yield from csv.DictReader(file)
 
 
+def is_gpu(path: Path) -> bool:
+    """Whether a CSV has the columns of a GPU run rather than a CPU run."""
+    with open(path, newline="", encoding="utf-8") as file:
+        return "gpu_ms_median" in next(csv.reader(file), [])
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("csv", type=Path, nargs="*", help="results CSVs, merged (default: the newest in results/)")
@@ -63,11 +77,17 @@ def main() -> int:
 
     paths = list(args.csv)
     if not paths:
-        candidates = sorted((Path(__file__).resolve().parent.parent / "results").glob("*.csv"))
+        results = (Path(__file__).resolve().parent.parent / "results").glob("*.csv")
+        candidates = sorted(results, key=lambda path: path.name.removeprefix("gpu-"))  # the names are the start times
         if not candidates:
             print("no results/*.csv found", file=sys.stderr)
             return 1
         paths = [candidates[-1]]
+
+    gpu = is_gpu(paths[0])
+    if any(is_gpu(path) != gpu for path in paths):
+        print("CPU and GPU results do not go into one table: summarise them separately", file=sys.stderr)
+        return 1
 
     format_order = {"bc1": 0, "bc2": 1, "bc3": 2, "bc4": 3, "bc5": 4, "bc6h": 5, "bc7": 6}
     groups: dict[tuple, dict] = defaultdict(lambda: defaultdict(list))
@@ -88,8 +108,16 @@ def main() -> int:
         pixels = int(row["width"]) * int(row["height"])
         g["pixels"].append(pixels)
         g["images"].append(row["image"])
-        g["seconds"].append(float(row["ms_median"]) / 1000.0)
-        g["multithreaded"].append(row["multithreaded"] == "1")
+        if gpu:
+            g["seconds"].append(float(row["gpu_ms_median"]) / 1000.0)
+            wall = number(row["wall_ms_median"])
+            if wall is not None:
+                g["wall_pixels"].append(pixels)
+                g["wall_seconds"].append(wall / 1000.0)
+            g["timestamps"].append(row["gpu_timer"] == "timestamps")
+        else:
+            g["seconds"].append(float(row["ms_median"]) / 1000.0)
+            g["multithreaded"].append(row["multithreaded"] == "1")
         hdr = row["format"] == "bc6h"
         psnr = number(row["mpsnr"] if hdr else row["psnr"])
         if psnr is not None:
@@ -111,7 +139,7 @@ def main() -> int:
         return f"{sum(values) / len(values) * scale:.{digits}f}" if values else ""
 
     header = ["format", "encoder:preset"] + (["category"] if args.by_category else []) + [
-        "images", "Mpix/s", "ms/Mpix", "PSNR mean", "PSNR pooled", "PSNR-Y", "SSIM", "MS-SSIM", "blk p1", "bad%", "FLIP", "dE00", "angle", "deflate", "front"]
+        "images", *(("GPU Mpix/s", "wall Mpix/s") if gpu else ("Mpix/s", "ms/Mpix")), "PSNR mean", "PSNR pooled", "PSNR-Y", "SSIM", "MS-SSIM", "blk p1", "bad%", "FLIP", "dE00", "angle", "deflate", "front"]
     rows = []
     points: dict[tuple, tuple[float, float]] = {}  # key -> (Mpix/s, mean PSNR) for the Pareto front
     for key in sorted(groups, key=lambda k: order[k]):
@@ -125,11 +153,16 @@ def main() -> int:
             mse = sum(g["mse_pixels"]) / pixels
             pooled = "inf" if mse == 0 else f"{10 * math.log10(255 * 255 / mse):.2f}"
         deflate = f"{sum(g['deflate_bits']) / pixels:.3f}" if g["deflate_bits"] else ""
-        label = key[1] + (" [MT]" if any(g["multithreaded"]) else "")
+        label = key[1] + (" [MT]" if any(g["multithreaded"]) else "") + (" [T]" if any(g["timestamps"]) else "")
         speed = pixels / seconds / 1e6
         if finite:
             points[key] = (speed, sum(finite) / len(finite))
-        rows.append([key[0].upper(), label, *key[2:], str(len(g["pixels"])), f"{speed:.2f}", f"{seconds / pixels * 1e9:.2f}", mean_psnr, pooled,
+        if gpu:
+            wall_speed = f"{sum(g['wall_pixels']) / sum(g['wall_seconds']) / 1e6:.0f}" if g["wall_seconds"] else ""
+            speeds = [f"{speed:.0f}", wall_speed]
+        else:
+            speeds = [f"{speed:.2f}", f"{seconds / pixels * 1e9:.2f}"]
+        rows.append([key[0].upper(), label, *key[2:], str(len(g["pixels"])), *speeds, mean_psnr, pooled,
                      mean(g["psnr_y"], 2), mean(g["ssim"], 4), mean(g["msssim"], 4), mean(g["block_psnr_p1"], 2), mean(g["bad_block_share"], 2, 100.0),
                      mean(g["flip_mean"], 4), mean(g["de00_mean"], 2), mean(g["ang_mean"], 2), deflate, ""])
 
@@ -168,8 +201,11 @@ def main() -> int:
         print("  ".join("-" * w for w in widths))
         for row in rows:
             print("  ".join(c.ljust(w) if i < 2 + args.by_category else c.rjust(w) for i, (c, w) in enumerate(zip(row, widths))))
-    print("\n[MT] = other threads did work during timing (other_cpu > 5%); its speed is not a single-thread number.")
-    print("front * = on the speed / PSNR-mean Pareto front of its format" + (" and category" if args.by_category else "") +
+    if gpu:
+        print("\n[T] = the GPU time is the kernels' own timestamps, without the launch and the sync that the host clock of the others includes.")
+    else:
+        print("\n[MT] = other threads did work during timing (other_cpu > 5%); its speed is not a single-thread number.")
+    print("front * = on the " + ("GPU speed" if gpu else "speed") + " / PSNR-mean Pareto front of its format" + (" and category" if args.by_category else "") +
           "; - = not over every image of its group, so left out of the front.")
     return 0
 

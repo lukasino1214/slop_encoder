@@ -1,7 +1,9 @@
 #pragma once
 
+#include <run/gpu_runner.hpp>
 #include <run/runner.hpp>
 
+#include <fstream>
 #include <map>
 
 namespace slopbench {
@@ -23,6 +25,7 @@ namespace slopbench {
         u32 jobs = 1;                   // worker processes (1: serial run on `core`)
         std::vector<u32> worker_cpus;   // logical CPU of each worker when jobs > 1
         std::vector<std::pair<std::string, std::string>> encoders;  // name, version
+        std::string gpu_json;           // slopbench gpu: gpu_json()
     };
 
     // Writes rows as they arrive (so an interrupted run keeps what it measured) and the metadata next to them.
@@ -59,6 +62,19 @@ namespace slopbench {
     auto format_progress(const Result& result) -> std::string;
     // Averages per format and encoder:preset.
     auto format_summary(std::span<const Result> results) -> std::string;
+
+    // slopbench gpu: the same for its rows. The columns are texbench's GPU columns, then event_ms_median.
+    struct GpuCsvReport {
+        explicit GpuCsvReport(const std::filesystem::path& csv_path);
+        [[nodiscard]] auto ok() const -> bool { return s_cast<bool>(file); }
+        void add(const GpuResult& result);
+
+      private:
+        std::ofstream file;
+    };
+    auto gpu_json(const GpuInfo& gpu) -> std::string;  // for RunMetadata::gpu_json
+    auto format_gpu_progress(const GpuResult& result) -> std::string;
+    auto format_gpu_summary(std::span<const GpuResult> results) -> std::string;
 
     // "20261222-153012"
     auto timestamp_for_file_name() -> std::string;
