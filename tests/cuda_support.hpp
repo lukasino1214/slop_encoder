@@ -1,14 +1,15 @@
 #pragma once
 
-// What the tests of the CUDA encoders share (cuda_tests.cpp, cuda_bc45_tests.cpp, cuda_bc6h_tests.cpp, cuda_bc7_tests.cpp):
-// images of test blocks, the CPU encoder's blocks to compare with, and encodes on the host and the device path. The formats'
-// default is BC1.
+// What the tests of the CUDA encoders share (cuda_tests.cpp, cuda_bc23_tests.cpp, cuda_bc45_tests.cpp, cuda_bc6h_tests.cpp,
+// cuda_bc7_tests.cpp): images of test blocks, the CPU encoder's blocks to compare with, and encodes on the host and the
+// device path. The formats' default is BC1.
 
 #include <doctest/doctest.h>
 
 #include "color_blocks.hpp"
 
 #include <slop/bc1_cuda.hpp>
+#include <slop/bc23_cuda.hpp>
 #include <slop/bc45_cuda.hpp>
 #include <slop/bc6h_cuda.hpp>
 #include <slop/bc7_cuda.hpp>
@@ -57,6 +58,22 @@ namespace slop_test {
         return image_of(blocks, slop::PixelType::RGBA8_UNORM, columns, width, height, pitch);
     }
 
+    // A configuration's options, for the public interface.
+    inline auto options_of(const Config& c) -> slop::EncodeOptions {
+        slop::EncodeOptions o;
+        o.tier = c.tier;
+        o.bc1_allow_three_color = c.allow_three_color;
+        o.bc1_alpha_threshold = c.alpha_threshold;
+        switch(c.weighting) {
+        case Weighting::Uniform: break;
+        case Weighting::Perceptual: o.metric = slop::ErrorMetric::Perceptual; break;
+        case Weighting::Int121: o.channel_weights = {1, 2, 1, 1}; break;
+        case Weighting::Int565: o.channel_weights = {5, 6, 5, 1}; break;
+        case Weighting::Int888: o.channel_weights = {8, 8, 8, 1}; break;
+        }
+        return o;
+    }
+
     // The CPU encoder's blocks, on as many threads as there are.
     inline auto cpu_encode(const slop::Surface& surface, const slop::EncodeOptions& options, slop::Format format = slop::Format::BC1) -> std::vector<u8> {
         std::vector<u8> out(slop::compressed_size(format, surface.width, surface.height));
@@ -83,11 +100,17 @@ namespace slop_test {
     inline auto host_path(slop::gpu::Bc1Encoder& encoder, slop::Format, const slop::Surface& surface, std::span<u8> out, const slop::EncodeOptions& options) -> slop::Status {
         return encoder.encode(surface, out, options);
     }
+    inline auto host_path(slop::gpu::Bc23Encoder& encoder, slop::Format format, const slop::Surface& surface, std::span<u8> out, const slop::EncodeOptions& options) -> slop::Status {
+        return encoder.encode(format, surface, out, options);
+    }
     inline auto host_path(slop::gpu::Bc45Encoder& encoder, slop::Format format, const slop::Surface& surface, std::span<u8> out, const slop::EncodeOptions& options) -> slop::Status {
         return encoder.encode(format, surface, out, options);
     }
     inline auto device_path(slop::gpu::Bc1Encoder& encoder, slop::Format, const slop::Surface& surface, std::span<u8> out, const slop::EncodeOptions& options) -> slop::Status {
         return encoder.encode_device(surface, out, options);
+    }
+    inline auto device_path(slop::gpu::Bc23Encoder& encoder, slop::Format format, const slop::Surface& surface, std::span<u8> out, const slop::EncodeOptions& options) -> slop::Status {
+        return encoder.encode_device(format, surface, out, options);
     }
     inline auto device_path(slop::gpu::Bc45Encoder& encoder, slop::Format format, const slop::Surface& surface, std::span<u8> out, const slop::EncodeOptions& options) -> slop::Status {
         return encoder.encode_device(format, surface, out, options);
@@ -126,7 +149,7 @@ namespace slop_test {
         return text;
     }
 
-    // Compares by block (of BC5: by channel).
+    // Compares by block (of BC2 and BC3: by half, of BC5: by channel).
     inline void check_same(const std::vector<u8>& gpu, const std::vector<u8>& cpu, std::size_t block_bytes = 8) {
         REQUIRE(gpu.size() == cpu.size());
         std::size_t first = cpu.size();

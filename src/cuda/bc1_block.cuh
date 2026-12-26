@@ -1,8 +1,7 @@
 #pragma once
 
-// One block of the colour encoder on the GPU: src/bc1_kernel.hpp written for a thread instead of a vector, with the BC1
-// half only (no four_color_only). The stages, their order and what they do are described there; here are the
-// differences.
+// One block of the colour encoder on the GPU: src/bc1_kernel.hpp written for a thread instead of a vector. The stages,
+// their order and what they do are described there; here are the differences.
 //
 // Both encoders must give the same bytes, so a float operation that decides something is the same operation in the same
 // order as there (and the compiler may not fuse any, see cmake/cuda.cmake). Where this code computes something another way,
@@ -199,10 +198,19 @@ namespace slop::detail::bc1::gpu {
         for(u32 c = 0; c < 3; ++c) { direction[c] = d[c]; }
     }
 
-    // Integer: the weights are small integers (KernelParams::integer_weights). Alpha: pixels may be transparent, those with less
-    // than alpha_threshold; the others are the counted ones.
-    template<bool Integer, bool Alpha>
+    // What the blocks are:
+    //   opaque       BC1 without transparent pixels.
+    //   transparent  BC1 where pixels may be transparent, those with less alpha than alpha_threshold; the others are the counted
+    //                ones.
+    //   half         the colour half of BC2 and BC3 (four_color_only on the CPU). Alpha does not matter, and decoders always read
+    //                it in the 4-colour mode, whatever the order of the endpoints, and also where they are equal.
+    enum class Kind : u32 { opaque, transparent, half };
+
+    // Integer: the weights are small integers (KernelParams::integer_weights).
+    template<bool Integer, Kind K>
     struct Block {
+        static constexpr bool Alpha = K == Kind::transparent;
+
         const KernelParams& p;
         u32 rgba[16];
         f32 x[3][16];
@@ -243,7 +251,7 @@ namespace slop::detail::bc1::gpu {
                 valid = opaque != 0;
                 four = opaque == 0xFFFFu;
             }
-            three = !four || p.allow_three_color;
+            three = K != Kind::half && (!four || p.allow_three_color);
             gate_unit = static_cast<f32>(opaque_count) * (p.w[0] + p.w[1] + p.w[2]);
             if constexpr(Integer) {
                 for(u32 i = 0; i < 16; ++i) {
@@ -304,7 +312,9 @@ namespace slop::detail::bc1::gpu {
                 s.q0[c] = q0[c];
                 s.q1[c] = q1[c];
             }
-            if(colors == 4 && pack565(q0) == pack565(q1)) { colors = three ? 3 : 1; }
+            if constexpr(K != Kind::half) {
+                if(colors == 4 && pack565(q0) == pack565(q1)) { colors = three ? 3 : 1; }
+            }
             s.colors = colors;
             // Entries the mode does not have repeat entry 0, which wins the tie.
             f32 e[4][3];
@@ -502,8 +512,10 @@ namespace slop::detail::bc1::gpu {
         SLOP_GPU void refine(const Solution& start, u32 iterations) {
             if(start.colors == 4) {
                 refine_mode<4, Radius>(start, iterations);
-            } else if(start.colors == 3) {
-                refine_mode<3, Radius>(start, iterations);
+                return;
+            }
+            if constexpr(K != Kind::half) {
+                if(start.colors == 3) { refine_mode<3, Radius>(start, iterations); }
             }
         }
 
@@ -527,7 +539,8 @@ namespace slop::detail::bc1::gpu {
             evaluate(single, single, four ? 4 : 3, s);
             consider(s);
             if(four) {
-                bool pending = pack565(t0) == pack565(t1);
+                // (In BC1 equal endpoints would be another mode.)
+                bool pending = K != Kind::half && pack565(t0) == pack565(t1);
                 for(u32 c = 0; c < 3; ++c) {
                     const i32 m = t0[c];
                     if(pending && m >= 1 && m + 2 <= max_field(c)) {
@@ -690,7 +703,7 @@ namespace slop::detail::bc1::gpu {
             refine_mode<Colors, refine_radius>(start, split_iterations);
         }
         SLOP_GPU void refine_index(u32 index) {
-            if(four) {
+            if(K == Kind::half || four) {
                 refine_index_as<4>(index);
             } else {
                 refine_index_as<3>(index);

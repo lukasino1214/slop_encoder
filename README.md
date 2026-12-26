@@ -6,7 +6,7 @@ library starts deliberately simple, and every later improvement is measured with
 
 ```
 include/slop/bc.hpp   the whole public interface (C++20, no dependencies)
-include/slop/bc1_cuda.hpp, bc45_cuda.hpp, bc6h_cuda.hpp, bc7_cuda.hpp   the optional BC1, BC4, BC5, BC6H and BC7 encoders for NVIDIA GPUs (target slop::cuda)
+include/slop/bc1_cuda.hpp, bc23_cuda.hpp, bc45_cuda.hpp, bc6h_cuda.hpp, bc7_cuda.hpp   the optional encoders for NVIDIA GPUs, BC1 to BC7 (target slop::cuda)
 src/                  the library (C++26 inside, no allocation, no threads; one private header-only dependency, xsimd)
 bench/                slopbench: corpus scanning, timing, metrics, reports, reference-encoder adapters
 tests/                library unit tests (doctest) and a C++20-only header check
@@ -288,6 +288,69 @@ results for NVTT 3 and Compressonator:
 - From host to host the PCIe copies limit Realtime and Fast.
 - With the perceptual metric (42 images) High runs at 2,467 Mpix/s with a PSNR-Y of 40.01 dB, NVTT's normal at 435 with
   39.71.
+
+BC2 and BC3 on NVIDIA GPUs (`slop::cuda`, like the BC1 encoder above):
+
+```cpp
+#include <slop/bc23_cuda.hpp>
+
+slop::gpu::Bc23Encoder encoder;
+encoder.encode(slop::Format::BC3, surface, out, {.tier = slop::Tier::High});                       // host to host
+encoder.encode_device(slop::Format::BC2, gpu_surface, gpu_out, {.tier = slop::Tier::High}, stream);  // in GPU memory
+```
+
+- It gives the bytes of `slop::encode` for BC2 and BC3 at every tier, metric, size and pitch. `Status`,
+  `last_error_text()` and `reserve()` are as for BC1. The working memory is at most 143 MB (Production, from 16 Mpix
+  on); Realtime and Fast need none.
+
+How it runs:
+- A block is 8 bytes of alpha and 8 bytes of colour, coded each by itself. The colour takes the passes of the GPU BC1
+  encoder, compiled for blocks that always have four colours. BC3's alpha takes those of BC4 (below), on the fourth
+  channel. BC2's alpha is a rounding to 4 bits, done in the first kernel.
+- That first kernel is shared: it loads the pixels once and codes both halves. At Realtime and Fast it is the only one
+  and stores whole blocks. A kernel for each half, which loads the pixels twice, was up to 23% slower at Realtime and
+  gained nothing at Fast and Balanced.
+- For the slower tiers it stores the halves that are finished and lists the others, each half on its own list: opaque
+  alpha needs no search, whatever the colours are. The passes for the alphas run next, then those for the colours. So
+  both can have their lists in the same memory.
+
+On the 9 images with alpha (66 Mpix), uniform metric, on a GeForce RTX 4080 SUPER, with texbench's results for the other
+encoders. PSNR and SSIM are those of the colours:
+
+| BC3 | GPU Mpix/s | host to host | PSNR | PSNR-Y | SSIM | PSNR of alpha |
+|---|---|---|---|---|---|---|
+| slop_cuda Realtime | 75,429 | 3,597 | 40.09 | 42.35 | 0.9879 | 51.26 |
+| slop_cuda Fast | 43,398 | 3,473 | 40.33 | 42.50 | 0.9879 | 52.30 |
+| slop_cuda Balanced | 9,356 | 2,665 | 40.94 | 42.81 | 0.9883 | 53.76 |
+| slop_cuda High | 2,902 | 1,640 | 41.15 | 42.88 | 0.9884 | 53.80 |
+| slop_cuda Production | 1,119 | 863 | 41.18 | 42.89 | 0.9884 | 53.81 |
+| nvtt3 fastest | 3,277 | 907 | 40.32 | 42.28 | 0.9869 | 52.54 |
+| nvtt3 normal | 485 | 351 | 41.00 | 42.71 | 0.9880 | 52.54 |
+| nvtt3 production | 394 | 301 | 41.07 | 42.76 | 0.9881 | 52.54 |
+| cmp_ocl q0.1 | 103,559 (kernels only) | 999 | 36.76 | 38.37 | 0.9708 | 50.20 |
+| cmp_ocl q1.0 | 2,215 (kernels only) | 692 | 39.41 | 41.17 | 0.9844 | 51.43 |
+
+| BC2 | GPU Mpix/s | host to host | PSNR | PSNR-Y | SSIM | PSNR of alpha |
+|---|---|---|---|---|---|---|
+| slop_cuda Realtime | 87,998 | 3,604 | 40.09 | 42.35 | 0.9879 | 46.04 |
+| slop_cuda Fast | 53,073 | 3,468 | 40.33 | 42.50 | 0.9879 | 46.04 |
+| slop_cuda Balanced | 12,771 | 2,858 | 40.94 | 42.81 | 0.9883 | 46.04 |
+| slop_cuda High | 3,436 | 1,791 | 41.15 | 42.88 | 0.9884 | 46.04 |
+| slop_cuda Production | 1,230 | 922 | 41.18 | 42.89 | 0.9884 | 46.04 |
+
+- The alpha's PSNR is over 6 of the 9 images. On the other three slop and NVTT have no error in BC3.
+- Every slop tier of BC3 is on the speed/PSNR front, with cmp_ocl q0.1, which is faster than Realtime but 3.3 dB below it.
+- High and Production beat every level of NVTT on each of the 9 images, in colours and in alpha. High runs at 7× the
+  speed of NVTT's production, Production at 2.8×.
+- Balanced is 0.06 dB below NVTT's normal in the colours, which are better on 1 of 9 images only. It runs at 19× its
+  speed, and its alpha is never worse.
+- Fast is level with NVTT's fastest (colours better on 5 of 9 images, alpha 0.24 dB lower on average) at 13× its speed.
+  Realtime wins on speed only: it is 0.23 dB below in the colours and 1.3 dB in alpha.
+- With the perceptual metric High runs at 3,043 Mpix/s with a PSNR-Y of 43.85 dB, NVTT's normal at 485 with 43.40.
+- BC2 has no rival here: texbench does not run it. On these images its 4 bits of alpha lose more than BC3's at any tier.
+- 9 images are few, and these averages can move with others. As for BC1, the rivals' numbers are from texbench's run of
+  24 December 2026 (same GPU, driver, images and timing method), cmp_ocl's GPU times are its kernels' own timestamps, and
+  small images take longer per pixel: the 1024×1024 ones run at 38,551 Mpix/s at Realtime and 670 at Production.
 
 How BC4, BC5 and BC3 alpha run:
 - The same way as BC1–BC3: a kernel for each instruction set (SSE4.2, AVX2, AVX-512 and AVX-512 VNNI on x86-64, and
@@ -712,7 +775,7 @@ Dependencies are fetched with CPM into `.cache/CPM` and pinned to tags or commit
 | `SLOP_BUILD_TESTS` | ON | build the unit tests |
 | `SLOP_WITH_<NAME>` | ON | build one reference: `ETCPAK`, `ISPC_TC`, `RGBCX`, `ZAP`, `BASISU_BC7F`, `BC7E` |
 | `SLOP_ISPC_TARGETS` | see deps.cmake | ISPC instruction sets |
-| `SLOP_CUDA` | ON where nvcc works (OFF with the clang-cxx26 preset) | build the CUDA BC1, BC4, BC5, BC6H and BC7 encoders (`slop_cuda`), their tests and `slopbench gpu`. Needs the CUDA toolkit; on Windows also Visual Studio, whose cl.exe nvcc uses for the host code |
+| `SLOP_CUDA` | ON where nvcc works (OFF with the clang-cxx26 preset) | build the CUDA encoders, BC1 to BC7 (`slop_cuda`), their tests and `slopbench gpu`. Needs the CUDA toolkit; on Windows also Visual Studio, whose cl.exe nvcc uses for the host code |
 | `CMAKE_CUDA_ARCHITECTURES` | native | the GPUs to compile for: those in this machine. Name them for a binary that runs elsewhere, e.g. `75;80;86;89` |
 | `SLOP_KERNEL_PROFILE` | OFF | count time-stamp cycles per stage of the BC1–BC7 kernels, printed by `slopbench kernels` (slower) |
 
@@ -756,7 +819,7 @@ python tools/summarize.py results/<run>.csv ../benchmark_texture/result.csv   # 
 & $sb kernels --assets assets_quick --modes bc4,bc5,bc3a   # the BC4/BC5 channel kernels (and BC3's alpha)
 & $sb kernels --assets assets_quick --modes bc6h,bc6hs     # the BC6H kernels (UF16, SF16) and the scalar encoder
 & $sb kernels --assets assets_quick --modes bc7,bc7a       # the BC7 kernels (sources without alpha, with alpha) and the scalar encoder
-& $sb gpu                                    # the CUDA encoders (BC1, BC4, BC5, BC6H, BC7), into results/gpu-<timestamp>.csv
+& $sb gpu                                    # the CUDA encoders (BC1 to BC7), into results/gpu-<timestamp>.csv
 & $sb gpu --formats bc5                      # one of them
 python tools/summarize.py results/gpu-<run>.csv ../benchmark_texture/results/gpu-<run>.csv   # with texbench's GPU results
 ```

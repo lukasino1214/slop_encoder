@@ -1,8 +1,8 @@
 #pragma once
 
-// What the CUDA encoders share (src/cuda/bc1_cuda.cu, bc4_cuda.cu, bc6h_cuda.cu): the blocks of a surface, lists of blocks between
-// the passes, and the checks and sizes of an encode. A surface is encoded in runs of up to run_blocks blocks, which bounds the
-// working memory.
+// What the CUDA encoders share (bc1_cuda.cu, bc23_cuda.cu, bc4_cuda.cu, bc6h_cuda.cu, bc7_cuda.cu): the blocks of a surface,
+// lists of blocks between the passes, and the checks and sizes of an encode. A surface is encoded in runs of up to run_blocks
+// blocks, which bounds the working memory.
 
 #include <slop/cuda.hpp>
 
@@ -153,6 +153,13 @@ namespace slop::detail::gpu {
     }
 
     // ---- An encode, on the host ----
+
+    // The groups of thread_group threads for kernels with a block, or an entry of a list, per thread.
+    inline constexpr u32 thread_group = 128;
+    [[nodiscard]] inline auto thread_groups(std::size_t threads) -> dim3 { return dim3{static_cast<u32>((threads + thread_group - 1) / thread_group)}; }
+    // For kernels whose warps take entries until a list is empty: as many warps as the processors have slots for. (How many run at
+    // once depends on their registers and shared memory; the others find what is left.)
+    [[nodiscard]] inline auto warp_slots(int processors) -> u32 { return static_cast<u32>(processors) * 48; }
 
     // Larger surfaces are encoded in runs of this many blocks (16 Mpix).
     inline constexpr u32 run_blocks = 1u << 20;

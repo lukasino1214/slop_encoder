@@ -4,6 +4,7 @@
 #include <run/measure.hpp>
 
 #include <slop/bc1_cuda.hpp>
+#include <slop/bc23_cuda.hpp>
 #include <slop/bc45_cuda.hpp>
 #include <slop/bc6h_cuda.hpp>
 #include <slop/bc7_cuda.hpp>
@@ -153,6 +154,7 @@ namespace slopbench {
         // The CUDA encoder of each format.
         struct Encoders {
             slop::gpu::Bc1Encoder bc1;
+            slop::gpu::Bc23Encoder bc23;
             slop::gpu::Bc45Encoder bc45;
             slop::gpu::Bc6hEncoder bc6h;
             slop::gpu::Bc7Encoder bc7;
@@ -160,6 +162,8 @@ namespace slopbench {
             auto encode(slop::Format format, const slop::Surface& surface, std::span<u8> out, const slop::EncodeOptions& options) -> slop::Status {
                 switch(format) {
                 case slop::Format::BC1: return bc1.encode(surface, out, options);
+                case slop::Format::BC2:
+                case slop::Format::BC3: return bc23.encode(format, surface, out, options);
                 case slop::Format::BC6H_UF16: return bc6h.encode(format, surface, out, options);
                 case slop::Format::BC7: return bc7.encode(surface, out, options);
                 default: return bc45.encode(format, surface, out, options);
@@ -168,6 +172,8 @@ namespace slopbench {
             auto encode_device(slop::Format format, const slop::Surface& surface, std::span<u8> out, const slop::EncodeOptions& options, cudaStream_t stream) -> slop::Status {
                 switch(format) {
                 case slop::Format::BC1: return bc1.encode_device(surface, out, options, stream);
+                case slop::Format::BC2:
+                case slop::Format::BC3: return bc23.encode_device(format, surface, out, options, stream);
                 case slop::Format::BC6H_UF16: return bc6h.encode_device(format, surface, out, options, stream);
                 case slop::Format::BC7: return bc7.encode_device(surface, out, options, stream);
                 default: return bc45.encode_device(format, surface, out, options, stream);
@@ -176,6 +182,8 @@ namespace slopbench {
             [[nodiscard]] auto last_error_text(slop::Format format) const -> std::string {
                 switch(format) {
                 case slop::Format::BC1: return bc1.last_error_text();
+                case slop::Format::BC2:
+                case slop::Format::BC3: return bc23.last_error_text();
                 case slop::Format::BC6H_UF16: return bc6h.last_error_text();
                 case slop::Format::BC7: return bc7.last_error_text();
                 default: return bc45.last_error_text();
@@ -184,6 +192,8 @@ namespace slopbench {
         };
         auto slop_format(BcFormat format) -> slop::Format {
             switch(format) {
+            case BcFormat::BC2: return slop::Format::BC2;
+            case BcFormat::BC3: return slop::Format::BC3;
             case BcFormat::BC4: return slop::Format::BC4_UNORM;
             case BcFormat::BC5: return slop::Format::BC5_UNORM;
             case BcFormat::BC6H: return slop::Format::BC6H_UF16;
@@ -360,11 +370,12 @@ namespace slopbench {
             if(!selected(options.categories, std::string{category.id})) { continue; }
             if(options.filter && !std::regex_search(images[index].name, *options.filter)) { continue; }
             for(const BcFormat format : category.formats) {
-                if(!std::ranges::contains(gpu_formats, format) || !selected(options.formats, format)) { continue; }
+                if(!selected(options.formats, format)) { continue; }
+                const bool has_colours = format == BcFormat::BC1 || format == BcFormat::BC2 || format == BcFormat::BC3 || format == BcFormat::BC7;
                 for(const slop::Tier tier : slop::all_tiers) {
                     if(!selected(options.presets, std::string{slop::tier_name(tier)})) { continue; }
                     if(options.uniform) { jobs.push_back({.image = index, .format = format, .tier = tier, .perceptual = false}); }
-                    if(options.perceptual && category.srgb && (format == BcFormat::BC1 || format == BcFormat::BC7)) { jobs.push_back({.image = index, .format = format, .tier = tier, .perceptual = true}); }
+                    if(options.perceptual && category.srgb && has_colours) { jobs.push_back({.image = index, .format = format, .tier = tier, .perceptual = true}); }
                 }
             }
         }

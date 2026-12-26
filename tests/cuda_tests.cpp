@@ -1,7 +1,7 @@
 // Tests of the CUDA BC1 encoder (include/slop/bc1_cuda.hpp): the bytes are those of the CPU encoder, for every BC1
 // option set (locked by the CPU kernels' golden hashes too), every size, pitch and alignment, and for the host and the
-// device path. BC4 and BC5: cuda_bc45_tests.cpp, BC6H: cuda_bc6h_tests.cpp, BC7: cuda_bc7_tests.cpp. Exits with 77 (skipped,
-// see CMakeLists.txt) on a machine without a CUDA device.
+// device path. BC2 and BC3: cuda_bc23_tests.cpp, BC4 and BC5: cuda_bc45_tests.cpp, BC6H: cuda_bc6h_tests.cpp, BC7:
+// cuda_bc7_tests.cpp. Exits with 77 (skipped, see CMakeLists.txt) on a machine without a CUDA device.
 
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
@@ -16,21 +16,6 @@
 
 namespace {
     using namespace slop_test;
-
-    auto options_of(const Config& c) -> slop::EncodeOptions {
-        slop::EncodeOptions o;
-        o.tier = c.tier;
-        o.bc1_allow_three_color = c.allow_three_color;
-        o.bc1_alpha_threshold = c.alpha_threshold;
-        switch(c.weighting) {
-        case Weighting::Uniform: break;
-        case Weighting::Perceptual: o.metric = slop::ErrorMetric::Perceptual; break;
-        case Weighting::Int121: o.channel_weights = {1, 2, 1, 1}; break;
-        case Weighting::Int565: o.channel_weights = {5, 6, 5, 1}; break;
-        case Weighting::Int888: o.channel_weights = {8, 8, 8, 1}; break;
-        }
-        return o;
-    }
 
     // Every configuration of BC1 (the others are the colour half of BC2 and BC3).
     auto bc1_configs() -> std::vector<Config> {
@@ -88,7 +73,7 @@ TEST_CASE("BC1: every size, pitch and alignment, on the host and the device path
 }
 
 TEST_CASE("BC1: surfaces of more than one run of blocks") {
-    // The working memory is for 2^20 blocks at a time (src/cuda/bc1_cuda.cu): runs that end inside a block row, and a block
+    // The working memory is for 2^20 blocks at a time (src/cuda/common.cuh): runs that end inside a block row, and a block
     // row longer than a run. The surface repeats a few blocks, and so must the output: the CPU encodes them once.
     const std::vector<u32> blocks = make_blocks(9973, 5);
     const Image once = image_of(blocks, 9973);

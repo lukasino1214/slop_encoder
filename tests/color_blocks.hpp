@@ -1,7 +1,7 @@
 #pragma once
 
-// Test data shared by the tests of the BC1-BC3 colour kernels (kernel_tests.cpp) and of the CUDA BC1 encoder
-// (cuda_tests.cpp): blocks of many kinds, the option sets, and the golden hashes both must reproduce.
+// Test data shared by the tests of the BC1-BC3 colour kernels (kernel_tests.cpp) and of the CUDA encoders
+// (cuda_tests.cpp, cuda_bc23_tests.cpp): blocks of many kinds, the option sets, and the golden hashes both must reproduce.
 
 #include "bc1.hpp"
 

@@ -147,7 +147,7 @@ endif()
 slop_use_cxx26(slop_coder)
 set_project_warnings(slop_coder)
 
-# The BC1, BC4, BC5 and BC6H encoders on NVIDIA GPUs (slop::cuda), when SLOP_CUDA is on.
+# The encoders on NVIDIA GPUs (slop::cuda), when SLOP_CUDA is on.
 include(cmake/cuda.cmake)
 
 if(SLOP_BUILD_BENCH OR SLOP_BUILD_TESTS)
@@ -267,7 +267,8 @@ if(SLOP_BUILD_TESTS)
 
     # The CUDA encoders against the CPU encoder; skipped (exit code 77) on a machine without a CUDA device.
     if(SLOP_CUDA)
-        add_executable(slop_cuda_tests "tests/cuda_tests.cpp" "tests/cuda_bc45_tests.cpp" "tests/cuda_bc6h_tests.cpp" "tests/cuda_bc7_tests.cpp")
+        add_executable(slop_cuda_tests "tests/cuda_tests.cpp" "tests/cuda_bc23_tests.cpp" "tests/cuda_bc45_tests.cpp" "tests/cuda_bc6h_tests.cpp"
+            "tests/cuda_bc7_tests.cpp")
         set_project_warnings(slop_cuda_tests)
         slop_use_cxx26(slop_cuda_tests)
         target_link_libraries(slop_cuda_tests PRIVATE slop::cuda CUDA::cudart_static)
@@ -275,7 +276,7 @@ if(SLOP_BUILD_TESTS)
         target_include_directories(slop_cuda_tests SYSTEM PRIVATE "${doctest_SOURCE_DIR}" ${CUDAToolkit_INCLUDE_DIRS})
         target_compile_definitions(slop_cuda_tests PRIVATE NOMINMAX)
         # An entry per format, so that ctest -j runs them side by side; the test cases' names start with it.
-        foreach(format IN ITEMS BC1 BC4 BC6H BC7)
+        foreach(format IN ITEMS BC1 BC2 BC4 BC6H BC7)
             add_test(NAME slop_cuda_tests_${format} COMMAND slop_cuda_tests "--test-case=${format}*")
             set_tests_properties(slop_cuda_tests_${format} PROPERTIES SKIP_RETURN_CODE 77)
         endforeach()

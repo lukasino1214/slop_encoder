@@ -1,5 +1,5 @@
-# The CUDA encoders (slop::cuda; include/slop/bc1_cuda.hpp, bc45_cuda.hpp, bc6h_cuda.hpp, bc7_cuda.hpp): optional, and off where
-# there is no nvcc. The library itself (slop::coder) never needs CUDA.
+# The CUDA encoders (slop::cuda; include/slop/bc1_cuda.hpp, bc23_cuda.hpp, bc45_cuda.hpp, bc6h_cuda.hpp, bc7_cuda.hpp): optional,
+# and off where there is no nvcc. The library itself (slop::coder) never needs CUDA.
 #
 #   SLOP_CUDA                  builds it. The default is on when slop_coder is the top-level project and nvcc works.
 #   CMAKE_CUDA_ARCHITECTURES   the GPUs to compile for. The default is the ones in this machine ("native"); for a binary
@@ -32,7 +32,7 @@ if(NOT DEFINED SLOP_CUDA AND PROJECT_IS_TOP_LEVEL)
         unset(CMAKE_CUDA_COMPILER CACHE)  # so that SLOP_CUDA=ON looks again
     endif()
 endif()
-option(SLOP_CUDA "Build the CUDA BC1, BC4, BC5, BC6H and BC7 encoders (slop::cuda)" ${_slop_cuda_default})
+option(SLOP_CUDA "Build the CUDA encoders, BC1 to BC7 (slop::cuda)" ${_slop_cuda_default})
 if(NOT SLOP_CUDA)
     return()
 endif()
@@ -43,8 +43,8 @@ if(NOT CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA")
 endif()
 find_package(CUDAToolkit REQUIRED)
 
-add_library(slop_cuda STATIC "src/cuda/encoder.cu" "src/cuda/bc1_cuda.cu" "src/cuda/bc4_cuda.cu" "src/cuda/bc6h_cuda.cu"
-    "src/cuda/bc6h_uf16.cu" "src/cuda/bc6h_uf16_weighted.cu" "src/cuda/bc6h_sf16.cu" "src/cuda/bc6h_sf16_weighted.cu"
+add_library(slop_cuda STATIC "src/cuda/encoder.cu" "src/cuda/bc1_cuda.cu" "src/cuda/bc23_cuda.cu" "src/cuda/bc4_cuda.cu"
+    "src/cuda/bc6h_cuda.cu" "src/cuda/bc6h_uf16.cu" "src/cuda/bc6h_uf16_weighted.cu" "src/cuda/bc6h_sf16.cu" "src/cuda/bc6h_sf16_weighted.cu"
     "src/cuda/bc7_cuda.cu" "src/cuda/bc7_unit_steps.cu" "src/cuda/bc7_unit_refine.cu" "src/cuda/bc7_unit_climb.cu"
     "src/cuda/bc7_weighted_steps.cu" "src/cuda/bc7_weighted_refine.cu" "src/cuda/bc7_weighted_climb.cu")
 add_library(slop::cuda ALIAS slop_cuda)
