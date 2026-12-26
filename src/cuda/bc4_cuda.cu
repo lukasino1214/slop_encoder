@@ -260,7 +260,7 @@ namespace slop::gpu {
         if(blocks == 0) { return Status::Ok; }
         Work work{};
         const std::size_t bytes = lay_out(tier, run_length(blocks) * channels_of(format), nullptr, work);
-        return grow(scratch_, bytes) && (!host || reserve_host(format, width, height)) ? Status::Ok : Status::GpuError;
+        return grow(scratch_, bytes) && (!host || reserve_host(format, PixelType::RGBA8_UNORM, width, height)) ? Status::Ok : Status::GpuError;
     }
 
     auto Bc45Encoder::encode_device(Format format, const Surface& surface, std::span<std::uint8_t> out, const EncodeOptions& options, CUstream_st* stream) noexcept -> Status {

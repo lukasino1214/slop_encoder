@@ -448,8 +448,8 @@ namespace slopbench {
     }
 
     auto format_gpu_progress(const GpuResult& r) -> std::string {
-        return fmt::format("{:<5} {:<24} gpu {:>8.3f} ms {:>8.0f} Mpix/s  events {:>8.3f} ms  wall {:>8.3f} ms {:>7.0f} Mpix/s  PSNR {} dB  {}", format_info(r.format).name, r.label(), r.gpu_ms_median,
-            r.mpix_s_gpu, r.event_ms_median, r.wall_ms_median, r.mpix_s_wall, number(r.ldr.psnr, 2), r.image);
+        return fmt::format("{:<5} {:<24} gpu {:>8.3f} ms {:>8.0f} Mpix/s  events {:>8.3f} ms  wall {:>8.3f} ms {:>7.0f} Mpix/s  {} {} dB  {}", format_info(r.format).name, r.label(), r.gpu_ms_median,
+            r.mpix_s_gpu, r.event_ms_median, r.wall_ms_median, r.mpix_s_wall, format_info(r.format).hdr ? "mPSNR" : "PSNR", number(format_info(r.format).hdr ? r.mpsnr : r.ldr.psnr, 2), r.image);
     }
 
     auto format_gpu_summary(std::span<const GpuResult> results) -> std::string {
@@ -478,8 +478,9 @@ namespace slopbench {
             g.event_seconds += r.event_ms_median / 1000.0;
             g.wall_seconds += r.wall_ms_median / 1000.0;
             g.mse_mpix += r.ldr.mse * mpix;
-            if(std::isfinite(r.ldr.psnr)) {
-                g.psnr += r.ldr.psnr;
+            const f64 psnr = format_info(r.format).hdr ? r.mpsnr : r.ldr.psnr;
+            if(std::isfinite(psnr)) {
+                g.psnr += psnr;
                 g.psnr_count += 1;
             }
             if(std::isfinite(r.ldr.psnr_y)) {
@@ -491,12 +492,14 @@ namespace slopbench {
             "PSNR mean", "PSNR pooled", "PSNR-Y");
         out += std::string(112, '-') + "\n";
         for(const auto& [key, g] : groups) {
-            out += fmt::format("{:<6} {:<26} {:>6} {:>12.0f} {:>12.0f} {:>12.0f} {:>10} {:>12} {:>8}\n", format_info(s_cast<BcFormat>(std::get<0>(key))).name, g.label, g.images, g.mpix / g.gpu_seconds, g.mpix / g.event_seconds, g.mpix / g.wall_seconds,
-                g.psnr_count > 0 ? number(g.psnr / s_cast<f64>(g.psnr_count), 3) : std::string{}, number(psnr_from_mse(g.mse_mpix / g.mpix), 3),
+            const FormatInfo& format = format_info(s_cast<BcFormat>(std::get<0>(key)));
+            out += fmt::format("{:<6} {:<26} {:>6} {:>12.0f} {:>12.0f} {:>12.0f} {:>10} {:>12} {:>8}\n", format.name, g.label, g.images, g.mpix / g.gpu_seconds, g.mpix / g.event_seconds, g.mpix / g.wall_seconds,
+                g.psnr_count > 0 ? number(g.psnr / s_cast<f64>(g.psnr_count), 3) : std::string{}, format.hdr ? std::string{} : number(psnr_from_mse(g.mse_mpix / g.mpix), 3),
                 g.psnr_y_count > 0 ? number(g.psnr_y / s_cast<f64>(g.psnr_y_count), 3) : std::string{});
         }
         out += "Mpix/s = total pixels / total median time. GPU: device to device, the host clock between two device syncs. event: the kernels\n"
-               "between two CUDA events. wall: host to host (upload, encode, readback). +p = perceptual weighting.\n";
+               "between two CUDA events. wall: host to host (upload, encode, readback). +p = perceptual weighting.\n"
+               "PSNR of BC6H: mPSNR.\n";
         return out;
     }
 

@@ -60,24 +60,25 @@ namespace slop::gpu {
     namespace {
         // The copy of a surface on the device: the pitch of its rows, a multiple of 256 bytes, and its size (too large to
         // allocate rather than overflowing).
-        [[nodiscard]] auto device_pitch(u32 width) -> std::size_t { return (static_cast<std::size_t>(width) * 4 + 255) / 256 * 256; }
-        [[nodiscard]] auto device_bytes(u32 width, u32 height) -> std::size_t {
+        [[nodiscard]] auto device_pitch(PixelType type, u32 width) -> std::size_t { return (static_cast<std::size_t>(width) * pixel_bytes(type) + 255) / 256 * 256; }
+        [[nodiscard]] auto device_bytes(PixelType type, u32 width, u32 height) -> std::size_t {
             constexpr std::size_t max = std::numeric_limits<std::size_t>::max();
-            return height > max / device_pitch(width) ? max : device_pitch(width) * height;
+            const std::size_t pitch = device_pitch(type, width);
+            return height > max / pitch ? max : pitch * height;
         }
     }
 
-    auto Encoder::reserve_host(Format format, std::uint32_t width, std::uint32_t height) noexcept -> bool {
-        return grow(pixels_, device_bytes(width, height)) && grow(blocks_, compressed_size(format, width, height));
+    auto Encoder::reserve_host(Format format, PixelType type, std::uint32_t width, std::uint32_t height) noexcept -> bool {
+        return grow(pixels_, device_bytes(type, width, height)) && grow(blocks_, compressed_size(format, width, height));
     }
 
     auto Encoder::upload(Format format, const Surface& surface, Surface& device, std::span<std::uint8_t>& blocks) noexcept -> Status {
-        if(!reserve_host(format, surface.width, surface.height)) { return Status::GpuError; }
+        if(!reserve_host(format, surface.type, surface.width, surface.height)) { return Status::GpuError; }
         if(stream_ == nullptr && failed(cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking))) { return Status::GpuError; }
-        const std::size_t row = static_cast<std::size_t>(surface.width) * 4;
+        const std::size_t row = static_cast<std::size_t>(surface.width) * pixel_bytes(surface.type);
         device = surface;
         device.pixels = pixels_.data;
-        device.row_pitch = device_pitch(surface.width);
+        device.row_pitch = device_pitch(surface.type, surface.width);
         blocks = {static_cast<std::uint8_t*>(blocks_.data), compressed_size(format, surface.width, surface.height)};
         const std::size_t pitch = surface.row_pitch != 0 ? surface.row_pitch : row;
         return failed(cudaMemcpy2DAsync(pixels_.data, device.row_pitch, surface.pixels, pitch, row, surface.height, cudaMemcpyHostToDevice, stream_)) ? Status::GpuError : Status::Ok;

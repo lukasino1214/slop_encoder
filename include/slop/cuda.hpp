@@ -1,7 +1,7 @@
 #pragma once
 
 // slop_coder on NVIDIA GPUs (CMake target slop::cuda, built with SLOP_CUDA): what its encoders share. The encoders are in
-// bc1_cuda.hpp (BC1) and bc45_cuda.hpp (BC4 and BC5). The headers need C++20 and no CUDA headers. Nothing throws; a failed
+// bc1_cuda.hpp (BC1), bc45_cuda.hpp (BC4 and BC5) and bc6h_cuda.hpp (BC6H). The headers need C++20 and no CUDA headers. Nothing throws; a failed
 // CUDA call is Status::GpuError, and last_error() has its code.
 
 #include <slop/bc.hpp>
@@ -43,7 +43,7 @@ namespace slop::gpu {
         // Host to host encodes: reserve_host allocates, upload starts the copy of the surface to the device (device: that copy,
         // blocks: the room for its blocks) and download copies the blocks back and waits for stream_. download takes the
         // status so far, and must be called whatever that is.
-        [[nodiscard]] auto reserve_host(Format format, std::uint32_t width, std::uint32_t height) noexcept -> bool;
+        [[nodiscard]] auto reserve_host(Format format, PixelType type, std::uint32_t width, std::uint32_t height) noexcept -> bool;
         [[nodiscard]] auto upload(Format format, const Surface& surface, Surface& device, std::span<std::uint8_t>& blocks) noexcept -> Status;
         [[nodiscard]] auto download(std::span<const std::uint8_t> blocks, std::span<std::uint8_t> out, Status status) noexcept -> Status;
 

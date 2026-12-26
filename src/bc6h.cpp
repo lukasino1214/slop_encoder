@@ -28,6 +28,10 @@
 namespace slop::detail {
     namespace {
         using bc6h::Fields;
+        using bc6h::group2;
+        using bc6h::ladder1;
+        using bc6h::ladder2;
+        using bc6h::layout;
         using bc6h::Mode;
         using bc6h::modes;
 
@@ -419,32 +423,6 @@ namespace slop::detail {
 
         // ---- Writer --------------------------------------------------------------------------------------------------
 
-        // Where each run of a mode's fields starts in the block (after the mode bits), and where the indices start: the
-        // bits of a block are fixed by its mode, so a field's bits go straight to their place.
-        struct Layout {
-            std::array<std::array<u8, 24>, bc6h::mode_count> run = {};
-            std::array<u8, bc6h::mode_count> indices = {};
-        };
-        constexpr Layout layout = [] {
-            Layout l;
-            for(u32 m = 0; m < bc6h::mode_count; ++m) {
-                u32 at = modes[m].code_bits;
-                for(u32 r = 0; r < modes[m].run_count; ++r) {
-                    l.run[m][r] = static_cast<u8>(at);
-                    at += modes[m].runs[r].count;
-                }
-                l.indices[m] = static_cast<u8>(at);
-            }
-            return l;
-        }();
-        // 65 header bits and 63 index bits for one region, 82 and 46 for two.
-        static_assert([] {
-            for(u32 m = 0; m < bc6h::mode_count; ++m) {
-                if(layout.indices[m] != (modes[m].regions == 1 ? 65 : 82)) { return false; }
-            }
-            return true;
-        }());
-
         // The lowest `count` bits of v in reverse order.
         [[nodiscard]] constexpr auto reverse_bits(u32 v, u32 count) -> u32 {
             v = ((v >> 1) & 0x55555555u) | ((v & 0x55555555u) << 1);
@@ -723,12 +701,6 @@ namespace slop::detail {
             }
         };
 
-        // Modes from the most precise down: one region (modes 14, 13, 12, 11), and two regions in groups of equal base
-        // precision (modes 3-5, 1, 6, 7-9, 2, 10).
-        constexpr std::array<u8, 4> ladder1 = {13, 12, 11, 10};
-        constexpr std::array<u8, 10> ladder2 = {2, 3, 4, 0, 5, 6, 7, 8, 1, 9};
-        constexpr std::array<u8, 10> group2 = {0, 0, 0, 1, 2, 3, 3, 3, 4, 5};
-
         struct ModeList {
             std::array<u8, 4> mode = {};
             u32 count = 0;
@@ -742,21 +714,21 @@ namespace slop::detail {
 
         // One region: the most precise mode whose deltas reach the line's ends (mode 11 reaches every line).
         [[nodiscard]] auto ranked1(Quantizer& qz) -> u32 {
-            for(u32 i = 0; i + 1 < ladder1.size(); ++i) {
+            for(u32 i = 0; i + 1 < std::size(ladder1); ++i) {
                 if(!qz.may_fit(ladder1[i])) { continue; }
                 bool exact = false;
                 (void)qz.candidate(ladder1[i], 0, &exact);
                 if(exact) { return ladder1[i]; }
             }
-            return ladder1.back();
+            return ladder1[3];
         }
 
         // Two regions: the most precise mode whose deltas reach all four ends, the first one of the next precision
         // that does, and mode 10 (four absolute 6-bit endpoints).
         [[nodiscard]] auto ranked2(Quantizer& qz, u32 shape, u32 groups, bool mode10) -> ModeList {
             ModeList list;
-            u32 first_group = 99;
-            for(u32 i = 0; i < ladder2.size() && groups > 0; ++i) {
+            i32 first_group = 99;
+            for(u32 i = 0; i < std::size(ladder2) && groups > 0; ++i) {
                 if(group2[i] == first_group || !qz.may_fit(ladder2[i])) { continue; }
                 bool exact = false;
                 (void)qz.candidate(ladder2[i], shape, &exact);
@@ -953,7 +925,7 @@ namespace slop::detail {
                 const Lines& l = lines_of(shape);
                 Quantizer qz{&l, 2, b.is_signed};
                 if(all_modes) {
-                    for(const u8 m : ladder2) {
+                    for(const u32 m : ladder2) {
                         if(((tried[shape] >> m) & 1u) == 0) {
                             tried[shape] = static_cast<u16>(tried[shape] | (1u << m));
                             consider(qz.candidate(m, shape));
@@ -1035,7 +1007,7 @@ namespace slop::detail {
                     if(((tweak_mask >> t) & 1u) == 0 || t == 4) { continue; }
                     const Lines l = {widened(line1, t, 15), Line{}};
                     Quantizer qz{&l, 1, b.is_signed};
-                    for(const u8 m : ladder1) { consider(qz.candidate(m, 0)); }
+                    for(const u32 m : ladder1) { consider(qz.candidate(m, 0)); }
                 }
             }
 
@@ -1053,7 +1025,7 @@ namespace slop::detail {
                     orient(b, l[0], 0);
                     Quantizer qz{&l, 1, b.is_signed};
                     if(all_modes) {
-                        for(const u8 m : ladder1) { consider(qz.candidate(m, 0)); }
+                        for(const u32 m : ladder1) { consider(qz.candidate(m, 0)); }
                     } else {
                         consider(qz.candidate(ranked1(qz), 0));
                     }
@@ -1168,7 +1140,7 @@ namespace slop::detail {
                 {
                     const Lines l = {line1, Line{}};
                     Quantizer qz{&l, 1, b.is_signed};
-                    for(const u8 m : ladder1) {
+                    for(const u32 m : ladder1) {
                         if(((tried1 >> m) & 1u) == 0) {
                             tried1 |= 1u << m;
                             consider(qz.candidate(m, 0));

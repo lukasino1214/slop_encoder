@@ -150,14 +150,12 @@ namespace slop::detail::bc6h {
             return true;
         }());
 
-        // The shapes: region 1's pixels (bit i: pixel i), region 1's anchor, and for the ranking the pixels of region 1
-        // in order and each region's 1 / pixel count.
+        // The shapes: region 1's pixels (bit i: pixel i), region 1's anchor, and for the ranking each region's 1 / pixel
+        // count.
         struct ShapeTable {
             i32 mask[shape_count] = {};
             i32 anchor[shape_count] = {};
             i32 nibbles1[2][shape_count] = {};  // per index word (pixels 8 j ..): 7 in the nibbles of region 1's pixels
-            u8 pixel[shape_count][16] = {};
-            u32 count[shape_count] = {};
             f32 inv_n[2][shape_count] = {};
         };
         constexpr ShapeTable shape_table = [] {
@@ -165,74 +163,15 @@ namespace slop::detail::bc6h {
             for(u32 s = 0; s < shape_count; ++s) {
                 t.mask[s] = shapes[s];
                 t.anchor[s] = anchor2[s];
-                u32 n1 = 0;
                 for(u32 i = 0; i < 16; ++i) {
-                    if(((shapes[s] >> i) & 1u) != 0) {
-                        t.pixel[s][n1++] = static_cast<u8>(i);
-                        t.nibbles1[i >> 3][s] |= 7 << (4 * (i & 7u));
-                    }
+                    if(((shapes[s] >> i) & 1u) != 0) { t.nibbles1[i >> 3][s] |= 7 << (4 * (i & 7u)); }
                 }
-                t.count[s] = n1;
+                const u32 n1 = shape_lists.count[s];
                 t.inv_n[1][s] = 1.0f / static_cast<f32>(n1);
                 t.inv_n[0][s] = 1.0f / static_cast<f32>(16 - n1);
             }
             return t;
         }();
-
-        // The shapes in the lexicographic order of their region-1 pixel lists, with the length of the prefix each shares
-        // with the one before: rank_shapes sums along the lists as a walk over their prefix tree, each shared prefix once.
-        struct ShapeWalk {
-            u8 shape[shape_count] = {};
-            u8 shared[shape_count] = {};
-            u32 adds = 0;
-            u32 longest = 0;  // the most pixels in a list
-        };
-        constexpr ShapeWalk shape_walk = [] {
-            ShapeWalk w;
-            const auto less = [](u32 a, u32 b) {
-                const u32 n = std::min(shape_table.count[a], shape_table.count[b]);
-                for(u32 j = 0; j < n; ++j) {
-                    if(shape_table.pixel[a][j] != shape_table.pixel[b][j]) { return shape_table.pixel[a][j] < shape_table.pixel[b][j]; }
-                }
-                return shape_table.count[a] < shape_table.count[b];
-            };
-            for(u32 s = 0; s < shape_count; ++s) { w.shape[s] = static_cast<u8>(s); }
-            for(u32 i = 1; i < shape_count; ++i) {
-                for(u32 j = i; j > 0 && less(w.shape[j], w.shape[j - 1]); --j) { std::swap(w.shape[j], w.shape[j - 1]); }
-            }
-            for(u32 t = 0; t < shape_count; ++t) {
-                const u32 s = w.shape[t];
-                u32 n = 0;
-                if(t > 0) {
-                    const u32 before = w.shape[t - 1];
-                    while(n < shape_table.count[s] && n < shape_table.count[before] && shape_table.pixel[s][n] == shape_table.pixel[before][n]) { ++n; }
-                }
-                w.shared[t] = static_cast<u8>(n);
-                w.adds += shape_table.count[s] - n;
-                w.longest = std::max(w.longest, shape_table.count[s]);
-            }
-            return w;
-        }();
-        static_assert(shape_walk.adds == 158 && shape_walk.longest == 13);
-
-        // Modes from the most precise down: one region (modes 14, 13, 12, 11), and two regions in groups of equal base
-        // precision (modes 3-5, 1, 6, 7-9, 2, 10).
-        constexpr u32 ladder1[4] = {13, 12, 11, 10};
-        constexpr u32 ladder2[10] = {2, 3, 4, 0, 5, 6, 7, 8, 1, 9};
-        constexpr i32 group2[10] = {0, 0, 0, 1, 2, 3, 3, 3, 4, 5};
-
-        // The interpolation weights of the indices, by a multiply and a shift (no table): 4-bit and 3-bit indices.
-        [[nodiscard]] constexpr auto weight4(i32 k) -> i32 { return ((64 * k + 7) * 4370) >> 16; }
-        [[nodiscard]] constexpr auto weight3(i32 k) -> i32 { return ((64 * k + 3) * 9363) >> 16; }
-        static_assert([] {
-            for(i32 k = 0; k < 16; ++k) {
-                if(weight4(k) != weights4[static_cast<u32>(k)]) { return false; }
-            }
-            for(i32 k = 0; k < 8; ++k) {
-                if(weight3(k) != weights3[static_cast<u32>(k)]) { return false; }
-            }
-            return true;
-        }());
 
         // Per palette entry k (in vector lanes): its weight, one region (weights4) or two (weights3 twice); whether it
         // is region 1's; and the bit of pixel k.
@@ -1896,9 +1835,9 @@ namespace slop::detail::bc6h {
                 for(u32 k = 0; k < 9; ++k) { prefix[0][k] = F(0.0f); }
                 for(u32 t = 0; t < shape_count; ++t) {
                     const u32 s = shape_walk.shape[t];
-                    const u32 n = shape_table.count[s];
+                    const u32 n = shape_lists.count[s];
                     for(u32 d = shape_walk.shared[t]; d < n; ++d) {
-                        const u32 i = shape_table.pixel[s][d];
+                        const u32 i = shape_lists.pixel[s][d];
                         for(u32 k = 0; k < 9; ++k) { prefix[d + 1][k] = prefix[d][k] + v[k][i]; }
                     }
                     const F (&one)[9] = prefix[n];

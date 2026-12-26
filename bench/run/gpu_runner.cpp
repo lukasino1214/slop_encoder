@@ -5,6 +5,7 @@
 
 #include <slop/bc1_cuda.hpp>
 #include <slop/bc45_cuda.hpp>
+#include <slop/bc6h_cuda.hpp>
 
 #include <cuda_runtime_api.h>
 #include <nvml.h>
@@ -152,19 +153,35 @@ namespace slopbench {
         struct Encoders {
             slop::gpu::Bc1Encoder bc1;
             slop::gpu::Bc45Encoder bc45;
+            slop::gpu::Bc6hEncoder bc6h;
 
             auto encode(slop::Format format, const slop::Surface& surface, std::span<u8> out, const slop::EncodeOptions& options) -> slop::Status {
-                return format == slop::Format::BC1 ? bc1.encode(surface, out, options) : bc45.encode(format, surface, out, options);
+                switch(format) {
+                case slop::Format::BC1: return bc1.encode(surface, out, options);
+                case slop::Format::BC6H_UF16: return bc6h.encode(format, surface, out, options);
+                default: return bc45.encode(format, surface, out, options);
+                }
             }
             auto encode_device(slop::Format format, const slop::Surface& surface, std::span<u8> out, const slop::EncodeOptions& options, cudaStream_t stream) -> slop::Status {
-                return format == slop::Format::BC1 ? bc1.encode_device(surface, out, options, stream) : bc45.encode_device(format, surface, out, options, stream);
+                switch(format) {
+                case slop::Format::BC1: return bc1.encode_device(surface, out, options, stream);
+                case slop::Format::BC6H_UF16: return bc6h.encode_device(format, surface, out, options, stream);
+                default: return bc45.encode_device(format, surface, out, options, stream);
+                }
             }
-            [[nodiscard]] auto last_error_text(slop::Format format) const -> std::string { return std::string{format == slop::Format::BC1 ? bc1.last_error_text() : bc45.last_error_text()}; }
+            [[nodiscard]] auto last_error_text(slop::Format format) const -> std::string {
+                switch(format) {
+                case slop::Format::BC1: return bc1.last_error_text();
+                case slop::Format::BC6H_UF16: return bc6h.last_error_text();
+                default: return bc45.last_error_text();
+                }
+            }
         };
         auto slop_format(BcFormat format) -> slop::Format {
             switch(format) {
             case BcFormat::BC4: return slop::Format::BC4_UNORM;
             case BcFormat::BC5: return slop::Format::BC5_UNORM;
+            case BcFormat::BC6H: return slop::Format::BC6H_UF16;
             default: return slop::Format::BC1;
             }
         }
@@ -205,7 +222,9 @@ namespace slopbench {
             result.device = gpu.name;
             result.cpu = options.cpu;
 
-            const slop::Surface surface{.pixels = source.ldr.data.data(), .width = source.ldr.width, .height = source.ldr.height, .row_pitch = source.ldr.row_pitch_bytes()};
+            const slop::Surface surface = bc_format == BcFormat::BC6H ?
+                slop::Surface{.pixels = source.hdr_half.data.data(), .width = source.hdr_half.width, .height = source.hdr_half.height, .row_pitch = source.hdr_half.row_pitch_bytes(), .type = slop::PixelType::RGBA16_FLOAT} :
+                slop::Surface{.pixels = source.ldr.data.data(), .width = source.ldr.width, .height = source.ldr.height, .row_pitch = source.ldr.row_pitch_bytes()};
             slop::EncodeOptions encode_options;
             encode_options.tier = tier;
             encode_options.metric = perceptual ? slop::ErrorMetric::Perceptual : slop::ErrorMetric::Uniform;

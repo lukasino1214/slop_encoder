@@ -1,5 +1,5 @@
-# The CUDA encoders (slop::cuda; include/slop/bc1_cuda.hpp, bc45_cuda.hpp): optional, and off where there is no nvcc. The library itself
-# (slop::coder) never needs CUDA.
+# The CUDA encoders (slop::cuda; include/slop/bc1_cuda.hpp, bc45_cuda.hpp, bc6h_cuda.hpp): optional, and off where there is no
+# nvcc. The library itself (slop::coder) never needs CUDA.
 #
 #   SLOP_CUDA                  builds it. The default is on when slop_coder is the top-level project and nvcc works.
 #   CMAKE_CUDA_ARCHITECTURES   the GPUs to compile for. The default is the ones in this machine ("native"); for a binary
@@ -32,7 +32,7 @@ if(NOT DEFINED SLOP_CUDA AND PROJECT_IS_TOP_LEVEL)
         unset(CMAKE_CUDA_COMPILER CACHE)  # so that SLOP_CUDA=ON looks again
     endif()
 endif()
-option(SLOP_CUDA "Build the CUDA BC1, BC4 and BC5 encoders (slop::cuda)" ${_slop_cuda_default})
+option(SLOP_CUDA "Build the CUDA BC1, BC4, BC5 and BC6H encoders (slop::cuda)" ${_slop_cuda_default})
 if(NOT SLOP_CUDA)
     return()
 endif()
@@ -43,12 +43,13 @@ if(NOT CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA")
 endif()
 find_package(CUDAToolkit REQUIRED)
 
-add_library(slop_cuda STATIC "src/cuda/encoder.cu" "src/cuda/bc1_cuda.cu" "src/cuda/bc4_cuda.cu")
+add_library(slop_cuda STATIC "src/cuda/encoder.cu" "src/cuda/bc1_cuda.cu" "src/cuda/bc4_cuda.cu" "src/cuda/bc6h_cuda.cu"
+    "src/cuda/bc6h_uf16.cu" "src/cuda/bc6h_uf16_weighted.cu" "src/cuda/bc6h_sf16.cu" "src/cuda/bc6h_sf16_weighted.cu")
 add_library(slop::cuda ALIAS slop_cuda)
 set_target_properties(slop_cuda PROPERTIES CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON CUDA_EXTENSIONS OFF CUDA_RUNTIME_LIBRARY Static)
 target_include_directories(slop_cuda PRIVATE "src")
 target_link_libraries(slop_cuda PUBLIC slop::coder PRIVATE CUDA::cudart_static)
-# The floats must round as the CPU kernels' do (src/bc1_kernel.hpp): every multiply and add on its own, IEEE division and
+# The floats must round as the CPU kernels' do (src/bc1_kernel.hpp, src/bc6h_kernel.hpp): every multiply and add on its own, IEEE division and
 # square root, denormals kept. The encoder fuses by hand only where every value is an exact integer.
 target_compile_options(slop_cuda PRIVATE "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false;--prec-div=true;--prec-sqrt=true;--ftz=false;-expt-relaxed-constexpr>")
 if(MSVC)

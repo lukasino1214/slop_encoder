@@ -50,19 +50,7 @@ namespace slop::detail {
         }
     };
 
-    // RGB of a float block as half floats (raw bits), made representable in the target format:
-    //   unsigned: NaN and negatives become +0, values above 65504 (and +inf) become 65504;
-    //   signed:   NaN becomes +0, magnitudes above 65504 (and inf) become +-65504.
-    [[nodiscard]] inline auto sanitize_half(u16 h, bool is_signed) -> u16 {
-        const u16 magnitude = h & 0x7FFFu;
-        const bool negative = (h & 0x8000u) != 0;
-        if(magnitude > 0x7C00u) { return 0; }  // NaN
-        const u16 clamped = std::min<u16>(magnitude, 0x7BFFu);
-        if(!is_signed) { return negative ? u16{0} : clamped; }
-        if(clamped == 0) { return 0; }  // -0 -> +0
-        return negative ? static_cast<u16>(clamped | 0x8000u) : clamped;
-    }
-
+    // RGB of a float block as half floats (raw bits), made representable in the target format (sanitize_half).
     inline void load_block_half(const Surface& s, std::size_t pitch, u32 bx, u32 by, bool is_signed, BlockHalf& out) {
         const auto* base = static_cast<const u8*>(s.pixels);
         const u32 bpp = pixel_bytes(s.type);

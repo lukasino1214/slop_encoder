@@ -419,7 +419,7 @@ namespace slop::gpu {
         const u64 blocks = block_count(width, height);
         if(blocks == 0) { return Status::Ok; }
         Work work{};
-        return grow(scratch_, lay_out(tier, run_length(blocks), nullptr, work)) && (!host || reserve_host(Format::BC1, width, height)) ? Status::Ok : Status::GpuError;
+        return grow(scratch_, lay_out(tier, run_length(blocks), nullptr, work)) && (!host || reserve_host(Format::BC1, PixelType::RGBA8_UNORM, width, height)) ? Status::Ok : Status::GpuError;
     }
 
     auto Bc1Encoder::encode_device(const Surface& surface, std::span<std::uint8_t> out, const EncodeOptions& options, CUstream_st* stream) noexcept -> Status {

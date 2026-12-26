@@ -3,12 +3,12 @@
 #include <run/runner.hpp>
 
 namespace slopbench {
-    // `slopbench gpu`: the CUDA encoders (include/slop/bc1_cuda.hpp, bc45_cuda.hpp) on the corpus images of their formats,
+    // `slopbench gpu`: the CUDA encoders (include/slop/bc1_cuda.hpp, bc45_cuda.hpp, bc6h_cuda.hpp) on the corpus images of their formats,
     // timed the way texbench times NVTT 3 on the GPU, so the rows of both can be compared (tools/summarize.py merges their
     // CSVs). Only in builds with SLOP_CUDA.
 
     // The formats with a CUDA encoder.
-    inline constexpr std::array gpu_formats = {BcFormat::BC1, BcFormat::BC4, BcFormat::BC5};
+    inline constexpr std::array gpu_formats = {BcFormat::BC1, BcFormat::BC4, BcFormat::BC5, BcFormat::BC6H};
 
     // Untimed encodes before each timed loop: allocations, the CUDA context and the GPU clocks ramping up.
     inline constexpr u32 gpu_warmup_encodes = 3;

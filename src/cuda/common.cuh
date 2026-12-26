@@ -1,6 +1,6 @@
 #pragma once
 
-// What the CUDA encoders share (src/cuda/bc1_cuda.cu, src/cuda/bc4_cuda.cu): the blocks of a surface, lists of blocks between
+// What the CUDA encoders share (src/cuda/bc1_cuda.cu, bc4_cuda.cu, bc6h_cuda.cu): the blocks of a surface, lists of blocks between
 // the passes, and the checks and sizes of an encode. A surface is encoded in runs of up to run_blocks blocks, which bounds the
 // working memory.
 
@@ -28,10 +28,11 @@ namespace slop::detail::gpu {
         u32 columns;    // blocks per block row
         u32 first;      // the column of the first block
         u32 blocks;
-        u32 alignment;  // of every pixel row: 16, 4 or 1 bytes
+        u32 alignment;    // of every pixel row: 16, 4 or 1 bytes
+        u32 pixel_bytes;  // 4 (8 bits per channel), 8 (halves) or 16 (floats)
     };
 
-    // Block b of the run, edge-clamped, R in the low byte of each pixel.
+    // Block b of the run, edge-clamped, R in the low byte of each pixel (of 4 bytes).
     SLOP_GPU void load_block(const Source& s, u32 b, u32 (&out)[16]) {
         const u32 x = (s.first + b) % s.columns * 4;
         const u32 y = (s.first + b) / s.columns * 4;
@@ -58,6 +59,56 @@ namespace slop::detail::gpu {
         }
     }
 
+    // Block b of the run, edge-clamped, as raw halves (pixels of 8 or 16 bytes): R in the low and G in the high half of
+    // rg[i], B in the low half of ba[i]. A float becomes the nearest half, ties to even (half.hpp's float_to_half, but perhaps
+    // for the payload of a NaN).
+    SLOP_GPU void load_block_half(const Source& s, u32 b, u32 (&rg)[16], u32 (&ba)[16]) {
+        const u32 x = (s.first + b) % s.columns * 4;
+        const u32 y = (s.first + b) / s.columns * 4;
+        const bool full = s.pixel_bytes == 16;
+        if(!full && s.alignment == 16 && s.width - x >= 4) {
+#pragma unroll
+            for(u32 i = 0; i < 4; ++i) {
+                const u8* row = s.pixels + static_cast<std::size_t>(min(y + i, s.height - 1)) * s.pitch;
+                const uint4* q = reinterpret_cast<const uint4*>(row + static_cast<std::size_t>(x) * 8);
+                const uint4 v = q[0];
+                const uint4 w = q[1];
+                rg[i * 4] = v.x;
+                ba[i * 4] = v.y;
+                rg[i * 4 + 1] = v.z;
+                ba[i * 4 + 1] = v.w;
+                rg[i * 4 + 2] = w.x;
+                ba[i * 4 + 2] = w.y;
+                rg[i * 4 + 3] = w.z;
+                ba[i * 4 + 3] = w.w;
+            }
+            return;
+        }
+        const auto word = [&s](const u8* q) -> u32 {
+            if(s.alignment >= 4) { return *reinterpret_cast<const u32*>(q); }
+            return static_cast<u32>(q[0]) | (static_cast<u32>(q[1]) << 8) | (static_cast<u32>(q[2]) << 16) | (static_cast<u32>(q[3]) << 24);
+        };
+        const auto to_half = [](u32 bits) -> u32 {
+            unsigned short h;
+            asm("cvt.rn.f16.f32 %0, %1;" : "=h"(h) : "f"(__uint_as_float(bits)));
+            return h;
+        };
+#pragma unroll
+        for(u32 i = 0; i < 16; ++i) {
+            const u8* row = s.pixels + static_cast<std::size_t>(min(y + i / 4, s.height - 1)) * s.pitch;
+            const u8* q = row + static_cast<std::size_t>(min(x + i % 4, s.width - 1)) * s.pixel_bytes;
+            const u32 first = word(q);
+            const u32 second = word(q + 4);
+            if(full) {
+                rg[i] = to_half(first) | (to_half(second) << 16);
+                ba[i] = to_half(word(q + 8));
+            } else {
+                rg[i] = first;
+                ba[i] = second;
+            }
+        }
+    }
+
     // 8-byte block n of the output.
     SLOP_GPU void store_block(u8* out, u32 n, uint2 words) {
         if((reinterpret_cast<std::uintptr_t>(out) & 7u) == 0) {
@@ -68,6 +119,17 @@ namespace slop::detail::gpu {
             out[static_cast<std::size_t>(n) * 8 + k] = static_cast<u8>(words.x >> (8 * k));
             out[static_cast<std::size_t>(n) * 8 + 4 + k] = static_cast<u8>(words.y >> (8 * k));
         }
+    }
+
+    // 16-byte block n of the output.
+    SLOP_GPU void store_block(u8* out, u32 n, uint4 words) {
+        if((reinterpret_cast<std::uintptr_t>(out) & 15u) == 0) {
+            reinterpret_cast<uint4*>(out)[n] = words;
+            return;
+        }
+        u8* block = out + static_cast<std::size_t>(n) * 16;
+        store_block(block, 0, make_uint2(words.x, words.y));
+        store_block(block, 1, make_uint2(words.z, words.w));
     }
 
     // ---- Lists between the passes, their lengths on the device ----
@@ -101,7 +163,8 @@ namespace slop::detail::gpu {
 
     // The run of up to `run` blocks from block `first` of a surface on.
     [[nodiscard]] inline auto source_of(const Surface& surface, u64 first, std::size_t run) -> Source {
-        const std::size_t pitch = surface.row_pitch != 0 ? surface.row_pitch : static_cast<std::size_t>(surface.width) * 4;
+        const u32 bytes = pixel_bytes(surface.type);
+        const std::size_t pitch = surface.row_pitch != 0 ? surface.row_pitch : static_cast<std::size_t>(surface.width) * bytes;
         const std::uintptr_t alignment = reinterpret_cast<std::uintptr_t>(surface.pixels) | pitch;
         const u32 columns = blocks_for(surface.width);
         const auto row = static_cast<u32>(first / columns);
@@ -112,10 +175,11 @@ namespace slop::detail::gpu {
             .columns = columns,
             .first = static_cast<u32>(first % columns),
             .blocks = static_cast<u32>(std::min<u64>(run, block_count(surface.width, surface.height) - first)),
-            .alignment = (alignment & 15u) == 0 ? 16u : ((alignment & 3u) == 0 ? 4u : 1u)};
+            .alignment = (alignment & 15u) == 0 ? 16u : ((alignment & 3u) == 0 ? 4u : 1u),
+            .pixel_bytes = bytes};
     }
 
-    // What slop::encode returns for these arguments, short of encoding, for a valid format of RGBA8 pixels.
+    // What slop::encode returns for these arguments, short of encoding, for a valid format.
     [[nodiscard]] inline auto check(Format format, const Surface& surface, std::size_t out_bytes) -> Status {
         if(static_cast<u32>(surface.type) > static_cast<u32>(PixelType::RGBA32_FLOAT)) { return Status::UnsupportedPixelType; }
         const std::size_t row = static_cast<std::size_t>(surface.width) * pixel_bytes(surface.type);

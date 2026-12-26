@@ -1,7 +1,7 @@
 // Tests of the CUDA BC1 encoder (include/slop/bc1_cuda.hpp): the bytes are those of the CPU encoder, for every BC1
 // option set (locked by the CPU kernels' golden hashes too), every size, pitch and alignment, and for the host and the
-// device path. BC4 and BC5: cuda_bc45_tests.cpp. Exits with 77 (skipped, see CMakeLists.txt) on a machine without a CUDA
-// device.
+// device path. BC4 and BC5: cuda_bc45_tests.cpp, BC6H: cuda_bc6h_tests.cpp. Exits with 77 (skipped, see CMakeLists.txt)
+// on a machine without a CUDA device.
 
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
