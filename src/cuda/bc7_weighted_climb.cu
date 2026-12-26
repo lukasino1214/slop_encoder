@@ -1,0 +1,7 @@
+// The hill climbs of the BC7 encoder on CUDA, with any channel weights (bc7_passes.cuh).
+
+#include "bc7_passes.cuh"
+
+namespace slop::detail::bc7::gpu {
+    SLOP_BC7_CLIMBS(, false)
+}

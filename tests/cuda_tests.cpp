@@ -1,7 +1,7 @@
 // Tests of the CUDA BC1 encoder (include/slop/bc1_cuda.hpp): the bytes are those of the CPU encoder, for every BC1
 // option set (locked by the CPU kernels' golden hashes too), every size, pitch and alignment, and for the host and the
-// device path. BC4 and BC5: cuda_bc45_tests.cpp, BC6H: cuda_bc6h_tests.cpp. Exits with 77 (skipped, see CMakeLists.txt)
-// on a machine without a CUDA device.
+// device path. BC4 and BC5: cuda_bc45_tests.cpp, BC6H: cuda_bc6h_tests.cpp, BC7: cuda_bc7_tests.cpp. Exits with 77 (skipped,
+// see CMakeLists.txt) on a machine without a CUDA device.
 
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
@@ -40,7 +40,7 @@ namespace {
     }
 }
 
-TEST_CASE("the golden hashes of the CPU kernels") {
+TEST_CASE("BC1: the golden hashes of the CPU kernels") {
     const Image image = image_of(make_blocks(700, 7), 35);
     slop::gpu::Bc1Encoder encoder;
     for(const Config& config : bc1_configs()) {
@@ -52,7 +52,7 @@ TEST_CASE("the golden hashes of the CPU kernels") {
     }
 }
 
-TEST_CASE("the bytes of the CPU encoder on many blocks") {
+TEST_CASE("BC1: the bytes of the CPU encoder on many blocks") {
     const Image image = image_of(make_blocks(256 * 128, 1234), 256);
     slop::gpu::Bc1Encoder encoder;
     for(const Config& config : bc1_configs()) {
@@ -61,7 +61,7 @@ TEST_CASE("the bytes of the CPU encoder on many blocks") {
     }
 }
 
-TEST_CASE("every size, pitch and alignment, on the host and the device path") {
+TEST_CASE("BC1: every size, pitch and alignment, on the host and the device path") {
     struct Size {
         u32 width;
         u32 height;
@@ -87,7 +87,7 @@ TEST_CASE("every size, pitch and alignment, on the host and the device path") {
     }
 }
 
-TEST_CASE("surfaces of more than one run of blocks") {
+TEST_CASE("BC1: surfaces of more than one run of blocks") {
     // The working memory is for 2^20 blocks at a time (src/cuda/bc1_cuda.cu): runs that end inside a block row, and a block
     // row longer than a run. The surface repeats a few blocks, and so must the output: the CPU encodes them once.
     const std::vector<u32> blocks = make_blocks(9973, 5);
@@ -108,7 +108,7 @@ TEST_CASE("surfaces of more than one run of blocks") {
     check((1u << 20) + 1001, 2, slop::Tier::High);
 }
 
-TEST_CASE("any channel weights") {
+TEST_CASE("BC1: any channel weights") {
     const Image image = image_of(make_blocks(32 * 32, 77), 32);
     slop::gpu::Bc1Encoder encoder;
     const std::array<float, 4> weights[] = {{0, 0, 0, 0}, {1, 0, 0, 1}, {0, 1, 0, 1}, {0, 0, 1, 1}, {0.5f, 0.5f, 0.5f, 1}, {16, 0, 0, 1}, {17, 1, 1, 1}, {1000, 1, 0.001f, 1}, {0.3f, 0, 0.7f, 1},
@@ -127,7 +127,7 @@ TEST_CASE("any channel weights") {
     }
 }
 
-TEST_CASE("the same bytes every time, from one encoder at changing sizes and tiers") {
+TEST_CASE("BC1: the same bytes every time, from one encoder at changing sizes and tiers") {
     const Image large = image_of(make_blocks(128 * 128, 11), 128);
     const Image small = image_of(make_blocks(20, 12), 5);
     slop::gpu::Bc1Encoder encoder;
@@ -149,7 +149,7 @@ TEST_CASE("the same bytes every time, from one encoder at changing sizes and tie
     check_same(gpu_encode(other, small.surface(), {}), cpu_encode(small.surface(), {}));
 }
 
-TEST_CASE("work queued on streams") {
+TEST_CASE("BC1: work queued on streams") {
     // Encodes queued behind each other on a stream (one encoder, so one working memory), on two streams at once.
     const Image image = image_of(make_blocks(256 * 64, 21), 256);
     const std::size_t size = slop::compressed_size(slop::Format::BC1, image.width, image.height);
@@ -183,7 +183,7 @@ TEST_CASE("work queued on streams") {
     }
 }
 
-TEST_CASE("bad arguments give the status of slop::encode") {
+TEST_CASE("BC1: bad arguments give the status of slop::encode") {
     slop::gpu::Bc1Encoder encoder;
     const std::vector<u8> pixels(64 * 64 * 16);
     std::vector<u8> out(64 * 64, 0xCD);

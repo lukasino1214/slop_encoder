@@ -6,6 +6,7 @@
 #include <slop/bc1_cuda.hpp>
 #include <slop/bc45_cuda.hpp>
 #include <slop/bc6h_cuda.hpp>
+#include <slop/bc7_cuda.hpp>
 
 #include <cuda_runtime_api.h>
 #include <nvml.h>
@@ -154,11 +155,13 @@ namespace slopbench {
             slop::gpu::Bc1Encoder bc1;
             slop::gpu::Bc45Encoder bc45;
             slop::gpu::Bc6hEncoder bc6h;
+            slop::gpu::Bc7Encoder bc7;
 
             auto encode(slop::Format format, const slop::Surface& surface, std::span<u8> out, const slop::EncodeOptions& options) -> slop::Status {
                 switch(format) {
                 case slop::Format::BC1: return bc1.encode(surface, out, options);
                 case slop::Format::BC6H_UF16: return bc6h.encode(format, surface, out, options);
+                case slop::Format::BC7: return bc7.encode(surface, out, options);
                 default: return bc45.encode(format, surface, out, options);
                 }
             }
@@ -166,6 +169,7 @@ namespace slopbench {
                 switch(format) {
                 case slop::Format::BC1: return bc1.encode_device(surface, out, options, stream);
                 case slop::Format::BC6H_UF16: return bc6h.encode_device(format, surface, out, options, stream);
+                case slop::Format::BC7: return bc7.encode_device(surface, out, options, stream);
                 default: return bc45.encode_device(format, surface, out, options, stream);
                 }
             }
@@ -173,6 +177,7 @@ namespace slopbench {
                 switch(format) {
                 case slop::Format::BC1: return bc1.last_error_text();
                 case slop::Format::BC6H_UF16: return bc6h.last_error_text();
+                case slop::Format::BC7: return bc7.last_error_text();
                 default: return bc45.last_error_text();
                 }
             }
@@ -182,6 +187,7 @@ namespace slopbench {
             case BcFormat::BC4: return slop::Format::BC4_UNORM;
             case BcFormat::BC5: return slop::Format::BC5_UNORM;
             case BcFormat::BC6H: return slop::Format::BC6H_UF16;
+            case BcFormat::BC7: return slop::Format::BC7;
             default: return slop::Format::BC1;
             }
         }
@@ -228,6 +234,8 @@ namespace slopbench {
             slop::EncodeOptions encode_options;
             encode_options.tier = tier;
             encode_options.metric = perceptual ? slop::ErrorMetric::Perceptual : slop::ErrorMetric::Uniform;
+            // As for the CPU encoder (bench/encoders/slop.cpp): the alpha of a source without any does not count.
+            if(bc_format == BcFormat::BC7 && !source.has_alpha) { encode_options.channel_weights[3] = 0.0f; }
             const f64 mpix = s_cast<f64>(source.width) * source.height / 1e6;
             const auto cuda = [](cudaError_t status) { return std::unexpected{fmt::format("CUDA: {}", cudaGetErrorString(status))}; };
             const auto failed = [&encoder, format](slop::Status status) { return std::unexpected{fmt::format("{} ({})", slop::status_text(status), encoder.last_error_text(format))}; };
@@ -356,7 +364,7 @@ namespace slopbench {
                 for(const slop::Tier tier : slop::all_tiers) {
                     if(!selected(options.presets, std::string{slop::tier_name(tier)})) { continue; }
                     if(options.uniform) { jobs.push_back({.image = index, .format = format, .tier = tier, .perceptual = false}); }
-                    if(options.perceptual && category.srgb && format == BcFormat::BC1) { jobs.push_back({.image = index, .format = format, .tier = tier, .perceptual = true}); }
+                    if(options.perceptual && category.srgb && (format == BcFormat::BC1 || format == BcFormat::BC7)) { jobs.push_back({.image = index, .format = format, .tier = tier, .perceptual = true}); }
                 }
             }
         }

@@ -61,54 +61,6 @@ namespace slop::detail::bc7 {
 
         // ---- Tables (plain arrays: the kernels call no std::array function at run time) ------------------------
 
-        // Per partition: the pixels of subset 1 (two subsets, three subsets) and of subset 2 (three subsets), the
-        // anchors of those subsets, and 1 / the pixel count of each subset (as the scalar encoder computes them).
-        struct PartitionTable {
-            i32 one[2][64] = {};
-            i32 two[64] = {};
-            i32 anchor1[2][64] = {};
-            i32 anchor2[64] = {};
-            f32 inv[2][3][64] = {};
-            i32 nibbles[3][2][64] = {};  // 0xF per pixel of subset 1 (two subsets, three), subset 2 (three), per word
-            // Packed for one lookup: one[0] | anchor1[0] << 16, one[1] | two << 16, and anchor1[1] | anchor2 << 8.
-            i32 words[2][64] = {};
-            i32 anchors3[64] = {};
-        };
-        constexpr PartitionTable partition_table = [] {
-            PartitionTable t;
-            for(u32 s = 0; s < 64; ++s) {
-                t.one[0][s] = partitions2[s];
-                t.one[1][s] = partitions3[0][s];
-                t.two[s] = partitions3[1][s];
-                t.anchor1[0][s] = anchors2[s];
-                t.anchor1[1][s] = anchors3[0][s];
-                t.anchor2[s] = anchors3[1][s];
-                u32 n2 = 0;
-                u32 n3a = 0;
-                u32 n3b = 0;
-                for(u32 i = 0; i < 16; ++i) {
-                    n2 += (static_cast<u32>(partitions2[s]) >> i) & 1u;
-                    n3a += (static_cast<u32>(partitions3[0][s]) >> i) & 1u;
-                    n3b += (static_cast<u32>(partitions3[1][s]) >> i) & 1u;
-                }
-                t.inv[0][0][s] = 1.0f / static_cast<f32>(16 - n2);
-                t.inv[0][1][s] = 1.0f / static_cast<f32>(n2);
-                t.inv[1][0][s] = 1.0f / static_cast<f32>(16 - n3a - n3b);
-                t.inv[1][1][s] = 1.0f / static_cast<f32>(n3a);
-                t.inv[1][2][s] = 1.0f / static_cast<f32>(n3b);
-                t.words[0][s] = t.one[0][s] | (t.anchor1[0][s] << 16);
-                t.words[1][s] = t.one[1][s] | (t.two[s] << 16);
-                t.anchors3[s] = t.anchor1[1][s] | (t.anchor2[s] << 8);
-                const i32 members[3] = {partitions2[s], partitions3[0][s], partitions3[1][s]};
-                for(u32 k = 0; k < 3; ++k) {
-                    for(u32 i = 0; i < 16; ++i) {
-                        if(((static_cast<u32>(members[k]) >> i) & 1u) != 0) { t.nibbles[k][i >> 3][s] = static_cast<i32>(static_cast<u32>(t.nibbles[k][i >> 3][s]) | (15u << (4 * (i & 7u)))); }
-                    }
-                }
-            }
-            return t;
-        }();
-
         // The distinct values of an anchor table (anchor1[0], anchor1[1], anchor2): a lane's anchor is one of them, so
         // a select per value reads its index (2-subset anchors take 4 values, 3-subset ones 8 and 6).
         struct Distinct {
@@ -127,29 +79,6 @@ namespace slop::detail::bc7 {
         constexpr Distinct anchor_values[3] = {distinct_of(partition_table.anchor1[0]), distinct_of(partition_table.anchor1[1]), distinct_of(partition_table.anchor2)};
         static_assert(anchor_values[0].count == 4 && anchor_values[1].count == 8 && anchor_values[2].count == 6);
 
-        // Per partition, each subset's pixels in ascending order (two subsets: lists 0 and 1; three: lists 2, 3 and 4,
-        // list 2 + r for subset r), and each pixel's subset. The ranking's estimates, which have the same partition in
-        // every lane, walk these lists instead of masking all 16 pixels per subset.
-        struct PartitionLists {
-            u8 count[5][64] = {};
-            u8 pixel[5][64][16] = {};
-            u8 subset[2][64][16] = {};
-        };
-        constexpr PartitionLists partition_lists = [] {
-            PartitionLists t;
-            for(u32 s = 0; s < 64; ++s) {
-                for(u32 i = 0; i < 16; ++i) {
-                    const u32 r2 = (static_cast<u32>(partitions2[s]) >> i) & 1u;
-                    const u32 r3 = ((static_cast<u32>(partitions3[0][s]) >> i) & 1u) != 0 ? 1u : (((static_cast<u32>(partitions3[1][s]) >> i) & 1u) != 0 ? 2u : 0u);
-                    t.subset[0][s][i] = static_cast<u8>(r2);
-                    t.subset[1][s][i] = static_cast<u8>(r3);
-                    t.pixel[r2][s][t.count[r2][s]++] = static_cast<u8>(i);
-                    t.pixel[2 + r3][s][t.count[2 + r3][s]++] = static_cast<u8>(i);
-                }
-            }
-            return t;
-        }();
-
         // The interpolation weights of 2-, 3- and 4-bit indices, [bits][index].
         constexpr i32 weight_table[5][16] = {{}, {}, {0, 21, 43, 64}, {0, 9, 18, 27, 37, 46, 55, 64}, {0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64}};
         // The same by a multiply and a shift (no table, for an index per lane).
@@ -166,54 +95,6 @@ namespace slop::detail::bc7 {
             }
             return true;
         }());
-
-        // The one-colour tables (bc7_tables.hpp) packed for gathers as q0 | q1 << 8 | miss << 16: mode 0 (p-bits 00, 10,
-        // 01, 11), mode 1 (0, 1), mode 2, mode 3 (00 .. 11), mode 7 (00 .. 11).
-        struct OneColourTable {
-            i32 entry[15][256] = {};
-        };
-        constexpr OneColourTable one_colour_table = [] {
-            OneColourTable t;
-            const OneTable* tables[15] = {&one0_00, &one0_10, &one0_01, &one0_11, &one1_0, &one1_1, &one2, &one3_00, &one3_10, &one3_01, &one3_11, &one7_00,
-                &one7_10, &one7_01, &one7_11};
-            for(u32 j = 0; j < 15; ++j) {
-                for(u32 v = 0; v < 256; ++v) {
-                    const OnePair pair = (*tables[j])[v];
-                    t.entry[j][v] = static_cast<i32>(static_cast<u32>(pair.q0) | (static_cast<u32>(pair.q1) << 8) | (static_cast<u32>(pair.miss) << 16));
-                }
-            }
-            return t;
-        }();
-        constexpr u32 one_colour_first[8] = {0, 4, 6, 7, 0, 0, 0, 11};
-        constexpr u32 one_colour_count[8] = {4, 2, 1, 4, 0, 0, 0, 4};
-
-        // Solid colours (bc7_tables.hpp's solid5) packed as q0 | q1 << 8.
-        struct SolidTable {
-            i32 entry[256] = {};
-        };
-        constexpr SolidTable solid_table = [] {
-            SolidTable t;
-            for(u32 v = 0; v < 256; ++v) { t.entry[v] = static_cast<i32>(static_cast<u32>(solid5[v].q0) | (static_cast<u32>(solid5[v].q1) << 8)); }
-            return t;
-        }();
-
-        // Per mode, for code that has the mode at run time.
-        constexpr u32 subsets_of[8] = {3, 2, 3, 2, 1, 1, 1, 2};
-        constexpr u32 index_bits_of[8] = {3, 3, 2, 2, 2, 2, 4, 2};
-        constexpr bool no_pbits[8] = {false, false, true, false, true, true, false, false};
-        static_assert([] {
-            for(u32 m = 0; m < 8; ++m) {
-                if(subsets_of[m] != modes[m].subsets || index_bits_of[m] != modes[m].index_bits || no_pbits[m] != (modes[m].pbits == PBits::None)) { return false; }
-            }
-            return true;
-        }());
-        // The ranking of a partitioned mode: two subsets with 3-bit indices (mode 1), with 2-bit (modes 3, 7); three
-        // subsets with 3-bit (mode 0), with 2-bit (mode 2). Its estimates are those of its subset count, its index width
-        // the second index of Partial.
-        constexpr u32 kind_of[8] = {2, 0, 3, 1, 0, 0, 0, 1};
-        constexpr u32 fallback_order[8] = {6, 5, 1, 3, 4, 7, 0, 2};
-        // The hill climb's moves of an endpoint pair's field (climb_moves): one end, then both.
-        constexpr i32 climb_moves[8][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}, {1, 1}, {-1, -1}, {1, -1}, {-1, 1}};
 
         // ---- A block's state between steps (plain values) -----------------------------------------------------
 

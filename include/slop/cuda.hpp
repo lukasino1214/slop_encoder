@@ -1,8 +1,8 @@
 #pragma once
 
 // slop_coder on NVIDIA GPUs (CMake target slop::cuda, built with SLOP_CUDA): what its encoders share. The encoders are in
-// bc1_cuda.hpp (BC1), bc45_cuda.hpp (BC4 and BC5) and bc6h_cuda.hpp (BC6H). The headers need C++20 and no CUDA headers. Nothing throws; a failed
-// CUDA call is Status::GpuError, and last_error() has its code.
+// bc1_cuda.hpp (BC1), bc45_cuda.hpp (BC4 and BC5), bc6h_cuda.hpp (BC6H) and bc7_cuda.hpp (BC7). The headers need C++20 and no
+// CUDA headers. Nothing throws; a failed CUDA call is Status::GpuError, and last_error() has its code.
 
 #include <slop/bc.hpp>
 

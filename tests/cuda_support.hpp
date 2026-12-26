@@ -1,7 +1,8 @@
 #pragma once
 
-// What the tests of the CUDA encoders share (cuda_tests.cpp, cuda_bc45_tests.cpp, cuda_bc6h_tests.cpp): images of test blocks, the CPU encoder's
-// blocks to compare with, and encodes on the host and the device path. The formats' default is BC1.
+// What the tests of the CUDA encoders share (cuda_tests.cpp, cuda_bc45_tests.cpp, cuda_bc6h_tests.cpp, cuda_bc7_tests.cpp):
+// images of test blocks, the CPU encoder's blocks to compare with, and encodes on the host and the device path. The formats'
+// default is BC1.
 
 #include <doctest/doctest.h>
 
@@ -10,6 +11,7 @@
 #include <slop/bc1_cuda.hpp>
 #include <slop/bc45_cuda.hpp>
 #include <slop/bc6h_cuda.hpp>
+#include <slop/bc7_cuda.hpp>
 
 #include <cuda_runtime_api.h>
 
@@ -96,6 +98,13 @@ namespace slop_test {
     }
     inline auto device_path(slop::gpu::Bc6hEncoder& encoder, slop::Format format, const slop::Surface& surface, std::span<u8> out, const slop::EncodeOptions& options) -> slop::Status {
         return encoder.encode_device(format, surface, out, options);
+    }
+
+    inline auto host_path(slop::gpu::Bc7Encoder& encoder, slop::Format, const slop::Surface& surface, std::span<u8> out, const slop::EncodeOptions& options) -> slop::Status {
+        return encoder.encode(surface, out, options);
+    }
+    inline auto device_path(slop::gpu::Bc7Encoder& encoder, slop::Format, const slop::Surface& surface, std::span<u8> out, const slop::EncodeOptions& options) -> slop::Status {
+        return encoder.encode_device(surface, out, options);
     }
 
     template<typename Encoder>

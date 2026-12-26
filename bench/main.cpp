@@ -479,7 +479,7 @@ namespace {
         if(!parse_selection(args, options)) { return 1; }
         for(const BcFormat format : options.formats) {
             if(!std::ranges::contains(gpu_formats, format)) {
-                fmt::println(stderr, "slopbench gpu encodes bc1, bc4, bc5 and bc6h, not {}", format_info(format).id);
+                fmt::println(stderr, "slopbench gpu encodes bc1, bc4, bc5, bc6h and bc7, not {}", format_info(format).id);
                 return 1;
             }
         }
@@ -595,7 +595,7 @@ auto main(int argc, char** argv) -> i32 {
         parser.positional_help("<run|list|corpus|selftest|kernels|gpu>");
         // clang-format off
         parser.add_options()
-            ("command", "run, list, corpus (decode and describe every image), selftest, kernels (the BC1-BC3 colour, BC4/BC5 channel, BC6H and BC7 kernels of every instruction set on the corpus blocks), or gpu (the CUDA BC1, BC4, BC5 and BC6H encoders, in builds with SLOP_CUDA)", cxxopts::value<std::string>()->default_value("list"), "<command>")
+            ("command", "run, list, corpus (decode and describe every image), selftest, kernels (the BC1-BC3 colour, BC4/BC5 channel, BC6H and BC7 kernels of every instruction set on the corpus blocks), or gpu (the CUDA BC1, BC4, BC5, BC6H and BC7 encoders, in builds with SLOP_CUDA)", cxxopts::value<std::string>()->default_value("list"), "<command>")
             ("assets", "Corpus folder with one subfolder per category", cxxopts::value<std::string>(), "<folder>")
             ("encoders", "Comma-separated encoders (default: all)", cxxopts::value<std::string>(), "<list>")
             ("presets", "Comma-separated presets (default: every preset of each encoder)", cxxopts::value<std::string>(), "<list>")
