@@ -775,8 +775,6 @@ TEST_CASE("channel weights that are not positive and finite count as 0") {
         CHECK(encode(format, image, {.quality = Quality::Fast, .channel_weights = {1, 1, 1, -3}}) == zero_alpha);
         CHECK(encode(format, image, {.quality = Quality::Fast, .channel_weights = {1, 1, 1, std::numeric_limits<f32>::quiet_NaN()}}) == zero_alpha);
         CHECK(encode(format, image, {.quality = Quality::Fast, .channel_weights = {1, 1, 1, std::numeric_limits<f32>::infinity()}}) == zero_alpha);
-        // ignore_alpha is the same as an alpha weight of 0, whatever the alpha weight given.
-        CHECK(encode(format, image, {.quality = Quality::Fast, .channel_weights = {1, 1, 1, 5}, .ignore_alpha = true}) == zero_alpha);
     }
     // All-zero weights still encode.
     const auto blocks = encode(Format::BC7, image, {.channel_weights = {0, 0, 0, 0}});
@@ -789,6 +787,62 @@ TEST_CASE("channel weights that are not positive and finite count as 0") {
         bool all = true;
         for(std::size_t i = 0; i < only.size(); i += 16) { all = all && std::countr_zero(static_cast<u32>(only[i])) == static_cast<int>(mode); }
         CHECK(all);
+    }
+}
+
+TEST_CASE("alpha modes: names; Opaque reads alpha as 255; Cutout is BC1's punch-through; others read as Blend") {
+    using slop::AlphaMode;
+    CHECK(std::string{slop::to_string(AlphaMode::Opaque)} == "opaque");
+    CHECK(std::string{slop::to_string(AlphaMode::Blend)} == "blend");
+    CHECK(std::string{slop::to_string(AlphaMode::Cutout)} == "cutout");
+    CHECK(std::string{slop::to_string(static_cast<AlphaMode>(7))}.empty());
+    CHECK(slop::EncodeOptions{}.alpha == AlphaMode::Blend);
+
+    // make_ldr's alpha is a ramp with a cut-out; junk is the same image with random alpha, solid with alpha 255.
+    const Image image = make_ldr(32, 32, PixelType::RGBA8_UNORM);
+    Image junk = image;
+    Image solid = image;
+    Lcg rng{5};
+    for(u32 y = 0; y < 32; ++y) {
+        for(u32 x = 0; x < 32; ++x) {
+            junk.pixel(x, y)[3] = static_cast<u8>(rng.next() >> 24);
+            solid.pixel(x, y)[3] = 255;
+        }
+    }
+    for(const Format format : {Format::BC1, Format::BC2, Format::BC3, Format::BC7}) {
+        for(const Quality tier : slop::all_qualities) {
+            CAPTURE(format_name(format));
+            CAPTURE(slop::to_string(tier));
+            // Opaque: the alpha bytes change nothing, and the bytes are those of the image with alpha 255.
+            const slop::EncodeOptions opaque{.quality = tier, .channel_weights = {1, 1, 1, 5}, .alpha = AlphaMode::Opaque};
+            const std::vector<u8> expected = encode(format, solid, opaque);
+            CHECK(encode(format, junk, opaque) == expected);
+            CHECK(encode(format, image, opaque) == expected);
+            // Cutout changes only BC1; values outside AlphaMode are Blend.
+            const std::vector<u8> blend = encode(format, image, {.quality = tier});
+            if(format != Format::BC1) { CHECK(encode(format, image, {.quality = tier, .alpha = AlphaMode::Cutout}) == blend); }
+            CHECK(encode(format, image, {.quality = tier, .alpha = static_cast<AlphaMode>(9)}) == blend);
+        }
+    }
+    // Opaque decodes alpha as 255 in BC1-BC3 (BC7 may give 254 where a p-bit serves the colour).
+    for(const Format format : {Format::BC1, Format::BC2, Format::BC3}) {
+        CAPTURE(format_name(format));
+        const Decoded d = decode(format, encode(format, junk, {.alpha = AlphaMode::Opaque}), 32, 32);
+        bool all = true;
+        for(u32 y = 0; y < 32; ++y) {
+            for(u32 x = 0; x < 32; ++x) { all = all && d.at(x, y, 3) == 255; }
+        }
+        CHECK(all);
+    }
+    // BC7 with junk alpha: Opaque gets the colour search of an opaque image. Against leaving the alpha in the image with
+    // a weight of 0 (the old ignore_alpha) it gains up to a few dB of RGB; the search is heuristic, so a tier may lose a
+    // little (Balanced tries every rotation of modes 4 and 5 on blocks with alpha), but never more than 0.1 dB.
+    for(const Quality tier : slop::all_qualities) {
+        CAPTURE(slop::to_string(tier));
+        const f64 opaque = psnr(junk, decode(Format::BC7, encode(Format::BC7, junk, {.quality = tier, .alpha = AlphaMode::Opaque}), 32, 32), 0, 3);
+        const f64 weight0 = psnr(junk, decode(Format::BC7, encode(Format::BC7, junk, {.quality = tier, .channel_weights = {1, 1, 1, 0}}), 32, 32), 0, 3);
+        MESSAGE(std::string{slop::to_string(tier)}, ": Opaque ", opaque, " dB, alpha weight 0 ", weight0, " dB");
+        CHECK(opaque >= weight0 - 0.1);
     }
 }
 
@@ -1143,7 +1197,7 @@ TEST_CASE("BC1 modes: punch-through alpha, opaque blocks never use index 3") {
     SUBCASE("threshold 128: pixels below it decode as transparent black, the rest opaque") {
         for(const Quality tier : {Quality::Realtime, Quality::Fast}) {
             CAPTURE(slop::to_string(tier));
-            const std::vector<u8> bytes = encode(Format::BC1, image, {.quality = tier, .bc1 = {.alpha_threshold = 128}});
+            const std::vector<u8> bytes = encode(Format::BC1, image, {.quality = tier, .alpha = slop::AlphaMode::Cutout, .alpha_cutoff = 128});
             const Decoded d = decode(Format::BC1, bytes, 32, 32);
             bool ok = true;
             for(u32 y = 0; y < 32; ++y) {

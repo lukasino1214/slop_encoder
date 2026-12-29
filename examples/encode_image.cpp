@@ -74,9 +74,9 @@ int main(int argc, char** argv) {
 
     const slop::Format format = slop::Format::BC7;
     const slop::ImageView image{.pixels = pixels.get(), .width = static_cast<std::uint32_t>(width), .height = static_cast<std::uint32_t>(height)};
-    // An image without alpha (or with alpha 255 everywhere): BC7 may spend all its bits on colour.
+    // An image without alpha: its alpha bytes are read as 255, and BC7 spends all its bits on colour.
     const bool opaque = channels < 4;
-    const slop::EncodeOptions options{.quality = quality, .metric = slop::ErrorMetric::Perceptual, .ignore_alpha = opaque};
+    const slop::EncodeOptions options{.quality = quality, .metric = slop::ErrorMetric::Perceptual, .alpha = opaque ? slop::AlphaMode::Opaque : slop::AlphaMode::Blend};
 
     std::vector<std::uint8_t> blocks(slop::compressed_size(format, image.width, image.height));
     const std::size_t pitch = std::size_t{image.width} * 4;

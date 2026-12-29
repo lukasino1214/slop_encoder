@@ -43,6 +43,7 @@ namespace slop::gpu {
         if(const Status s = check(Format::BC1, surface, out.size()); s != Status::Ok) { return s; }
         if(!find_processors()) { return Status::GpuError; }
         const Params params = make_gpu_params(options, false);
+        const bool force_opaque = make_settings(options).force_opaque;
         const u64 blocks = block_count(surface.width, surface.height);
         const std::size_t run = run_length(blocks);
         Work work{};
@@ -53,7 +54,7 @@ namespace slop::gpu {
 
         (void)cudaGetLastError();  // only a launch's own error counts below
         for(u64 first = 0; first < blocks; first += run) {
-            const Source source = source_of(surface, first, run);
+            const Source source = source_of(surface, first, run, force_opaque);
             u8* dst = out.data() + static_cast<std::size_t>(first) * 8;
             work.capacity = source.blocks;
             if(work.header != nullptr && failed(cudaMemsetAsync(work.header, 0, sizeof(Header), stream))) { return Status::GpuError; }

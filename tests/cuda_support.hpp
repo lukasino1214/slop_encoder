@@ -59,7 +59,10 @@ namespace slop_test {
         slop::EncodeOptions o;
         o.quality = c.tier;
         o.bc1.allow_three_color = c.allow_three_color;
-        o.bc1.alpha_threshold = c.alpha_threshold;
+        if(c.alpha_threshold > 0) {
+            o.alpha = slop::AlphaMode::Cutout;
+            o.alpha_cutoff = c.alpha_threshold;
+        }
         switch(c.weighting) {
         case Weighting::Uniform: break;
         case Weighting::Perceptual: o.metric = slop::ErrorMetric::Perceptual; break;

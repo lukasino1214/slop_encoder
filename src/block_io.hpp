@@ -50,6 +50,12 @@ namespace slop::detail {
         }
     };
 
+    // AlphaMode::Opaque: the alpha of n pixel words (as BlockRowWords loads them, alpha in the high byte) set to 255, so
+    // every encoder sees opaque blocks whatever the source's alpha holds.
+    inline void force_opaque_alpha(u32* px, std::size_t n) {
+        for(std::size_t i = 0; i < n; ++i) { px[i] |= 0xFF000000u; }
+    }
+
     // RGB of a float block as half floats (raw bits), made representable in the target format (sanitize_half).
     inline void load_block_half(const ImageView& s, std::size_t pitch, u32 bx, u32 by, bool is_signed, BlockHalf& out) {
         const auto* base = static_cast<const u8*>(s.pixels);

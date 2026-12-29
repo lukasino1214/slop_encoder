@@ -47,10 +47,10 @@ namespace slopbench {
                 slop::EncodeOptions options;
                 options.quality = *tier;
                 options.metric = input.perceptual ? slop::ErrorMetric::Perceptual : slop::ErrorMetric::Uniform;
-                options.bc1.alpha_threshold = 0;  // BC1 is benchmarked opaque
+                // BC1 is benchmarked opaque (AlphaMode::Blend, the default, encodes BC1 opaque).
                 // A source without alpha: its alpha is not measured, so BC7 (whose alpha shares the colour's bits) is told it
-                // does not count, as ispc_tc gets its opaque profile.
-                if(input.format == BcFormat::BC7 && !input.has_alpha) { options.ignore_alpha = true; }
+                // is read as 255 (AlphaMode::Opaque), as ispc_tc gets its opaque profile.
+                if(input.format == BcFormat::BC7 && !input.has_alpha) { options.alpha = slop::AlphaMode::Opaque; }
 
                 slop::ImageView surface;
                 if(const auto* hdr = std::get_if<SurfaceRgbaF16>(&input.surface)) {

@@ -53,7 +53,8 @@ namespace slop::detail {
         Quality tier = Quality::Balanced;
         Weights weights;
         bool bc1_allow_three_color = true;
-        u8 bc1_alpha_threshold = 0;
+        u8 bc1_alpha_threshold = 0;  // 0: opaque
+        bool force_opaque = false;   // AlphaMode::Opaque: every pixel's alpha is read as 255 (force_opaque_alpha)
         u8 bc7_mode_mask = 0xFF;
     };
     [[nodiscard]] auto make_settings(const EncodeOptions& options) -> Settings;  // src/api.cpp; also for slop::gpu

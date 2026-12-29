@@ -69,10 +69,22 @@ at configure time and stays private.
 | `quality` | `Balanced` | `Realtime`, `Fast`, `Balanced`, `High` or `Production`. A higher level never spends less effort, and no block comes out worse. |
 | `metric` | `Uniform` | `Uniform`: squared error per channel. `Perceptual`: luma-weighted, for colour textures. |
 | `channel_weights` | `{1, 1, 1, 1}` | RGBA multipliers on the squared error. |
-| `ignore_alpha` | `false` | The alpha is unused: BC7 spends every bit on colour. |
-| `bc1.allow_three_color` | `true` | BC1 may use its 3-colour mode where that lowers the error. |
-| `bc1.alpha_threshold` | `0` | BC1 punch-through: pixels with alpha below it become transparent black. 0: opaque. |
+| `alpha` | `Blend` | What the alpha channel holds: `Opaque`, `Blend` or `Cutout` (below). |
+| `alpha_cutoff` | `128` | `Cutout`: BC1 pixels with alpha below it become transparent black. |
+| `bc1.allow_three_color` | `true` | Opaque BC1 blocks may use the 3-colour mode (endpoints and midpoint) where that lowers the error. Blocks with cut-out pixels always use it. |
 | `bc7.mode_mask` | `0xFF` | The BC7 modes that may be used (bit m: mode m). |
+
+`alpha`, per format:
+
+| | `Opaque` (alpha unused) | `Blend` (alpha is data) | `Cutout` (alpha is a mask) |
+|---|---|---|---|
+| BC1 | opaque | opaque (BC1 has no partial alpha) | transparent black below `alpha_cutoff` |
+| BC2, BC3 | alpha stored as 255 | alpha encoded | alpha encoded |
+| BC7 | alpha read as 255: every bit serves colour (alpha may decode to 254) | alpha encoded, weighted by `channel_weights[3]` | alpha encoded |
+| BC4, BC5, BC6H | no effect | no effect | no effect |
+
+`Opaque` is for RGBX textures and those whose alpha is junk: the alpha bytes are replaced by 255 as the pixels are
+read, so they never steer the search.
 
 Errors come back as a `slop::Status` (`InvalidFormat`, `InvalidImage`, `UnsupportedPixelType`, `OutputTooSmall`,
 `UnsupportedCpu`); `to_string()` turns one into words. `format_info()` gives a format's block size and channels.

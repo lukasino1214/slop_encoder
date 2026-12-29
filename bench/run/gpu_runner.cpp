@@ -209,8 +209,8 @@ namespace slopbench {
             slop::EncodeOptions encode_options;
             encode_options.quality = tier;
             encode_options.metric = perceptual ? slop::ErrorMetric::Perceptual : slop::ErrorMetric::Uniform;
-            // As for the CPU encoder (bench/encoders/slop.cpp): the alpha of a source without any does not count.
-            if(bc_format == BcFormat::BC7 && !source.has_alpha) { encode_options.ignore_alpha = true; }
+            // As for the CPU encoder (bench/encoders/slop.cpp): the alpha of a source without any is read as 255.
+            if(bc_format == BcFormat::BC7 && !source.has_alpha) { encode_options.alpha = slop::AlphaMode::Opaque; }
             const f64 mpix = s_cast<f64>(source.width) * source.height / 1e6;
             const auto cuda = [](cudaError_t status) { return std::unexpected{fmt::format("CUDA: {}", cudaGetErrorString(status))}; };
             const auto failed = [&encoder](slop::Status status) { return std::unexpected{fmt::format("{} ({})", slop::to_string(status), encoder.last_error_text())}; };

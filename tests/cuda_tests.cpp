@@ -59,7 +59,7 @@ TEST_CASE("BC1: every size, pitch and alignment, on the host and the device path
             const std::size_t pitch = static_cast<std::size_t>(size.width) * 4 + padding;
             const Image image = image_of(blocks, 64, size.width, size.height, pitch);
             const slop::Quality tier = padding == 1 ? slop::Quality::Fast : slop::Quality::Production;
-            const slop::EncodeOptions options{.quality = tier, .bc1 = {.alpha_threshold = 128}};
+            const slop::EncodeOptions options{.quality = tier, .alpha = slop::AlphaMode::Cutout, .alpha_cutoff = 128};
             INFO(size.width << " x " << size.height << ", pitch " << pitch);
             const std::vector<u8> cpu = cpu_encode(image.view(), options);
             check_same(gpu_encode(encoder, image.view(), options), cpu);
@@ -104,7 +104,7 @@ TEST_CASE("BC1: any channel weights") {
         for(const slop::Quality tier : all_qualities) {
             for(const slop::ErrorMetric metric : {slop::ErrorMetric::Uniform, slop::ErrorMetric::Perceptual}) {
                 for(const u32 threshold : {0u, 128u}) {
-                    const slop::EncodeOptions options{.quality = tier, .metric = metric, .channel_weights = w, .bc1 = {.alpha_threshold = static_cast<u8>(threshold)}};
+                    const slop::EncodeOptions options{.quality = tier, .metric = metric, .channel_weights = w, .alpha = threshold > 0 ? slop::AlphaMode::Cutout : slop::AlphaMode::Blend, .alpha_cutoff = static_cast<u8>(threshold)};
                     INFO(std::string{slop::to_string(tier)} << ", weights " << w[0] << " " << w[1] << " " << w[2] << std::string{metric == slop::ErrorMetric::Perceptual ? " perceptual" : ""} << ", alpha " << threshold);
                     check_same(gpu_encode(encoder, image.view(), options), cpu_encode(image.view(), options));
                 }
@@ -230,6 +230,9 @@ TEST_CASE("BC1 to BC7: one encoder for every format") {
             const slop::EncodeOptions options{.quality = quality};
             INFO(slop::to_string(format) << " " << slop::to_string(quality));
             check_same(gpu_encode(encoder, image.view(), options, format), cpu_encode(image.view(), options, format));
+            // AlphaMode::Opaque reads every alpha as 255 on both sides (make_blocks' alpha varies).
+            const slop::EncodeOptions opaque{.quality = quality, .alpha = slop::AlphaMode::Opaque};
+            check_same(gpu_encode(encoder, image.view(), opaque, format), cpu_encode(image.view(), opaque, format));
         }
     }
 

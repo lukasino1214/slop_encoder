@@ -71,9 +71,11 @@ tier to the next:
   estimate is over the best error so far (from Balanced up, 1.5× it).
 - A solid block is lossless at every tier (mode 5 reaches every RGBA colour exactly). A subset of one colour is packed
   from single-colour tables built at compile time (bc7e's idea).
-- `ignore_alpha` (the same as `channel_weights[3] = 0`) is for textures whose alpha is unused: alpha leaves the error, so the alpha of opaque blocks
-  may decode to 254 while the p-bits serve the colour. slopbench sets it for BC7 when a source has no alpha (its alpha
-  is not measured then), as ispc_tc gets its opaque profile.
+- `AlphaMode::Opaque` is for textures whose alpha is unused: as the pixels are read, every alpha byte is set to 255
+  (`force_opaque_alpha`, src/block_io.hpp; `Source::alpha_or` on the GPU) and the alpha weight is 0. Every block is then
+  opaque to the search (modes 0-3, the rotations of modes 4 and 5, alpha held at 255 in modes 6 and 7), whatever the
+  source's alpha held, and a p-bit may still decode alpha to 254 where it serves the colour. slopbench sets it for BC7
+  when a source has no alpha (its alpha is not measured then), as ispc_tc gets its opaque profile.
 - It runs on SIMD kernels, one block per lane, with the bytes of 0.6.0's scalar encoder (see "The CPU kernels: BC7", below).
   `slop_bc7_tests` checks the writer and the decoder model against bcdec in every mode, that the error the encoder
   judged each block by is bcdec's, the single-colour tables, the mode mask, and every kernel's bytes against 0.6.0's.

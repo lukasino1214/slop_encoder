@@ -347,7 +347,7 @@ namespace slop::gpu {
 
         (void)cudaGetLastError();  // only a launch's own error counts below
         for(u64 first = 0; first < blocks; first += run) {
-            const Source source = source_of(surface, first, run);
+            const Source source = source_of(surface, first, run, settings.force_opaque);
             u8* dst = out.data() + static_cast<std::size_t>(first) * 16;
             if(failed(cudaMemsetAsync(work.header, 0, sizeof(Header), stream))) { return Status::GpuError; }
             u32 passes = 0;

@@ -18,9 +18,15 @@ namespace slop {
                 s.weights.w[c] = (std::isfinite(w) && w > 0.0f) ? w : 0.0f;
                 if(options.metric == ErrorMetric::Perceptual && c < 3) { s.weights.w[c] *= perceptual_rgb[c]; }
             }
-            if(options.ignore_alpha) { s.weights.w[3] = 0.0f; }
             s.bc1_allow_three_color = options.bc1.allow_three_color;
-            s.bc1_alpha_threshold = options.bc1.alpha_threshold;
+            switch(options.alpha) {
+            case AlphaMode::Opaque:
+                s.force_opaque = true;
+                s.weights.w[3] = 0.0f;
+                break;
+            case AlphaMode::Cutout: s.bc1_alpha_threshold = options.alpha_cutoff; break;
+            default: break;  // Blend, and values outside AlphaMode
+            }
             s.bc7_mode_mask = options.bc7.mode_mask;
             return s;
         }
@@ -69,6 +75,7 @@ namespace slop {
                         source = BlockRowWords(surface, pitch, ++by);
                     }
                 }
+                if(settings.force_opaque) { force_opaque_alpha(pixels.data(), static_cast<std::size_t>(count) * 16); }
                 if(format == Format::BC2) { encode_bc2_alpha_blocks(pixels.data(), count, dst, block_bytes); }
                 if(format == Format::BC3) { encode_channel_blocks(pixels.data(), count, 3, alpha_params, dst, block_bytes); }
                 encode_color_blocks(pixels.data(), count, settings, alpha, alpha ? dst + 8 : dst, block_bytes);
@@ -153,6 +160,7 @@ namespace slop {
                         source = BlockRowWords(surface, pitch, ++by);
                     }
                 }
+                if(settings.force_opaque) { force_opaque_alpha(pixels.data(), static_cast<std::size_t>(count) * 16); }
                 encode_bc7_blocks(pixels.data(), count, params, out + (start * 16));
             }
         }
@@ -177,6 +185,15 @@ namespace slop {
     auto to_string(Quality quality) noexcept -> const char* {
         const auto index = static_cast<std::size_t>(quality);
         return index < quality_names.size() ? quality_names[index] : "";
+    }
+
+    auto to_string(AlphaMode mode) noexcept -> const char* {
+        switch(mode) {
+        case AlphaMode::Opaque: return "opaque";
+        case AlphaMode::Blend: return "blend";
+        case AlphaMode::Cutout: return "cutout";
+        }
+        return "";
     }
 
     auto format_info(Format format) noexcept -> FormatInfo { return valid_format(format) ? format_table[static_cast<u32>(format)] : FormatInfo{}; }

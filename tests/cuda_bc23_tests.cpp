@@ -180,7 +180,7 @@ TEST_CASE("BC2 and BC3: alpha does not matter to the colours, nor do BC1's optio
             check_same(halves(gpu_encode(encoder, opaque.view(), {.quality = tier}, format), 1), halves(blocks, 1));
             for(const bool three : {false, true}) {
                 for(const u8 threshold : {u8{1}, u8{128}, u8{255}}) {
-                    const slop::EncodeOptions options{.quality = tier, .bc1 = {.allow_three_color = three, .alpha_threshold = threshold}};
+                    const slop::EncodeOptions options{.quality = tier, .alpha = slop::AlphaMode::Cutout, .alpha_cutoff = threshold, .bc1 = {.allow_three_color = three}};
                     check_same(gpu_encode(encoder, image.view(), options, format), blocks);
                 }
             }

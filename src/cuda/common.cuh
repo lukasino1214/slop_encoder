@@ -30,6 +30,7 @@ namespace slop::detail::gpu {
         u32 blocks;
         u32 alignment;    // of every pixel row: 16, 4 or 1 bytes
         u32 pixel_bytes;  // 4 (8 bits per channel), 8 (halves) or 16 (floats)
+        u32 alpha_or;     // ORed into every pixel load_block reads: 0xFF000000 for AlphaMode::Opaque, else 0
     };
 
     // Block b of the run, edge-clamped, R in the low byte of each pixel (of 4 bytes).
@@ -57,6 +58,8 @@ namespace slop::detail::gpu {
                 }
             }
         }
+#pragma unroll
+        for(u32 i = 0; i < 16; ++i) { out[i] |= s.alpha_or; }
     }
 
     // Block b of the run, edge-clamped, as raw halves (pixels of 8 or 16 bytes): R in the low and G in the high half of
@@ -169,7 +172,7 @@ namespace slop::detail::gpu {
     [[nodiscard]] inline auto run_length(u64 blocks) -> std::size_t { return static_cast<std::size_t>(std::min<u64>(blocks, run_blocks)); }
 
     // The run of up to `run` blocks from block `first` of a surface on.
-    [[nodiscard]] inline auto source_of(const ImageView& surface, u64 first, std::size_t run) -> Source {
+    [[nodiscard]] inline auto source_of(const ImageView& surface, u64 first, std::size_t run, bool force_opaque = false) -> Source {
         const u32 bytes = pixel_bytes(surface.type);
         const std::size_t pitch = surface.row_pitch != 0 ? surface.row_pitch : static_cast<std::size_t>(surface.width) * bytes;
         const std::uintptr_t alignment = reinterpret_cast<std::uintptr_t>(surface.pixels) | pitch;
@@ -183,7 +186,8 @@ namespace slop::detail::gpu {
             .first = static_cast<u32>(first % columns),
             .blocks = static_cast<u32>(std::min<u64>(run, block_count(surface.width, surface.height) - first)),
             .alignment = (alignment & 15u) == 0 ? 16u : ((alignment & 3u) == 0 ? 4u : 1u),
-            .pixel_bytes = bytes};
+            .pixel_bytes = bytes,
+            .alpha_or = force_opaque ? 0xFF000000u : 0u};
     }
 
     // What slop::encode returns for these arguments, short of encoding, for a valid format.
