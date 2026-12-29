@@ -44,6 +44,15 @@ namespace slop {
         PixelType type = PixelType::RGBA8_UNORM;
     };
 
+    // Pixels to write (decode(), downsample()): as ImageView, but writable.
+    struct MutableImageView {
+        void* pixels = nullptr;
+        u32 width = 0;
+        u32 height = 0;
+        usize row_pitch = 0;  // bytes from one row to the next; 0 = tightly packed (width * pixel size)
+        PixelType type = PixelType::RGBA8_UNORM;
+    };
+
     enum class Status : u8 {
         Ok,
         InvalidFormat,         // not a Format value
@@ -52,6 +61,7 @@ namespace slop {
         OutputTooSmall,        // out has fewer bytes than compressed_size()
         UnsupportedCpu,        // BC1-BC5 on an x86-64 CPU without SSE4.2 (made before about 2013)
         GpuError,              // slop::gpu only: no usable CUDA device, or a CUDA call failed
+        InputTooSmall,         // decode: blocks has fewer bytes than compressed_size()
     };
 
     struct FormatInfo {

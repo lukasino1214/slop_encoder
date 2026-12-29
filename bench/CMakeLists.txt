@@ -9,6 +9,7 @@ add_executable(slopbench
     "image/image.cpp"
     "bc/format.cpp"
     "bc/decode.cpp"
+    "bc/bcdec_reference.cpp"
     "bc/dds.cpp"
     "encoders/registry.cpp"
     "encoders/common.cpp"
@@ -28,6 +29,7 @@ add_executable(slopbench
     "run/report.cpp"
     "run/selftest.cpp"
     "run/kernels.cpp"
+    "run/decode_bench.cpp"
     ${SLOP_REFERENCE_SOURCES}
 )
 # slopbench kernels calls the library's internal kernel entry points (src/bc1.hpp, src/bc4.hpp), like

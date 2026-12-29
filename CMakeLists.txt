@@ -142,6 +142,7 @@ add_library(slop_encoder_objects OBJECT
     "src/bc6h.cpp"
     "src/bc7.cpp"
     "src/mip.cpp"
+    "src/decode.cpp"
 )
 # The generated <slop/version.hpp>.
 configure_file("include/slop/version.hpp.in" "${PROJECT_BINARY_DIR}/include/slop/version.hpp" @ONLY)
@@ -208,7 +209,7 @@ if(SLOP_INSTALL)
         ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
         LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
         RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
-    install(FILES "include/slop/slop.hpp" "include/slop/base.hpp" "include/slop/types.hpp" "include/slop/encode.hpp" "include/slop/mip.hpp" "include/slop/export.hpp"
+    install(FILES "include/slop/slop.hpp" "include/slop/base.hpp" "include/slop/types.hpp" "include/slop/encode.hpp" "include/slop/mip.hpp" "include/slop/decode.hpp" "include/slop/export.hpp"
         "${PROJECT_BINARY_DIR}/include/slop/version.hpp" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/slop")
     install(EXPORT slop_encoder_targets NAMESPACE slop:: DESTINATION "${SLOP_CMAKE_DIR}")
     if(SLOP_CUDA)

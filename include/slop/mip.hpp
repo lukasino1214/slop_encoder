@@ -32,15 +32,6 @@ namespace slop {
         Wrap,   // the other side of the image: for textures that tile
     };
 
-    // Pixels to write: as ImageView, but writable.
-    struct MutableImageView {
-        void* pixels = nullptr;
-        u32 width = 0;
-        u32 height = 0;
-        usize row_pitch = 0;  // bytes from one row to the next; 0 = tightly packed (width * pixel size)
-        PixelType type = PixelType::RGBA8_UNORM;
-    };
-
     struct MipOptions {
         MipFilter filter = MipFilter::Kaiser;  // values past Mitchell are read as Kaiser
         MipEdge edge = MipEdge::Clamp;         // values past Wrap are read as Clamp

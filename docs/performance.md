@@ -268,6 +268,25 @@ with texbench's results for ANBC, NVTT 3 and Compressonator:
   52.8 dB instead of 49.3 to 50.3. No other encoder here has perceptual results to compare with.
 - From host to host the PCIe copies limit Realtime and Fast.
 
+## Decoding
+
+`slop::decode` (scalar, the first version) against bcdec, one thread, by `slopbench decode`: every image encoded once by
+slop Realtime, then both decoders timed into the same RGBA buffer, medians. Both give the same bytes on every block
+(bcdec's BC3 alpha taken from its precise BC4 path). Measured on the synthetic images only (`tools/make_synthetic.py`),
+on a Ryzen 9 7950X:
+
+| Format | slop Mpix/s | bcdec Mpix/s | slop / bcdec |
+|---|---:|---:|---:|
+| BC1 | 1,215 | 2,062 | 0.59× |
+| BC2 | 1,172 | 1,311 | 0.89× |
+| BC3 | 820 | 1,179 | 0.70× |
+| BC4 | 1,224 | 1,939 | 0.63× |
+| BC5 | 779 | 1,282 | 0.61× |
+| BC6H | 117 | 169 | 0.69× |
+| BC7 | 259 | 354 | 0.73× |
+
+bcdec is faster for now; SIMD decoding kernels are next.
+
 ## Test images
 
 ```powershell
@@ -305,6 +324,7 @@ python tools/summarize.py results/<run>.csv ../benchmark_texture/result.csv   # 
 & $sb kernels --assets assets_quick --modes bc4,bc5,bc3a   # the BC4/BC5 channel kernels (and BC3's alpha)
 & $sb kernels --assets assets_quick --modes bc6h,bc6hs     # the BC6H kernels (UF16, SF16) and the scalar encoder
 & $sb kernels --assets assets_quick --modes bc7,bc7a       # the BC7 kernels (sources without alpha, with alpha) and the scalar encoder
+& $sb decode --min-time 0.5                  # slop::decode against bcdec: Mpix/s per format, fails if they differ
 & $sb gpu                                    # the CUDA encoders (BC1 to BC7), into results/gpu-<timestamp>.csv
 & $sb gpu --formats bc5                      # one of them
 python tools/summarize.py results/gpu-<run>.csv ../benchmark_texture/results/gpu-<run>.csv   # with texbench's GPU results
@@ -323,7 +343,8 @@ python tools/summarize.py results/gpu-<run>.csv ../benchmark_texture/results/gpu
 - `-j N` runs N single-threaded worker processes, each on its own physical core.
 - `--resume latest` continues an interrupted run.
 - `--dump-dir` writes each result's `.dds`, the decoded `.png` and a FLIP error map.
-- Every encoder's output is decoded by bcdec, so no encoder grades itself.
+- Every encoder's output is decoded by `slop::decode`, which is checked byte for byte against bcdec (BC3 alpha against
+  its precise path), so no encoder grades itself.
 - `kernels` times only the kernels, for every instruction set the CPU has: the BC1–BC3 colour kernels on the blocks of
   the corpus's LDR images, or with `--modes bc4,bc5,bc3a` the channel kernels on the images of the BC4 categories (R),
   the BC5 ones (R and G) and the BC2/BC3 ones (A), or with `--modes bc6h,bc6hs` the BC6H kernels and the scalar BC6H

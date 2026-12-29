@@ -41,6 +41,8 @@ static_assert(span_works());
 static_assert(slop::all_qualities.size() == 5);
 static_assert(slop::mip_count(4096, 2048) == 13 && slop::mip_extent(4096, 1) == 2048);
 static_assert(slop::MipOptions{}.filter == slop::MipFilter::Kaiser);
+static_assert(slop::MutableImageView{}.row_pitch == 0 && slop::MutableImageView{}.type == slop::PixelType::RGBA8_UNORM);
+static_assert(std::is_aggregate_v<slop::MutableImageView>);
 
 int main() {
     std::vector<std::uint8_t> pixels(8 * 8 * 4);
@@ -53,6 +55,13 @@ int main() {
     const slop::Status mip = slop::downsample(image, next, {.srgb = true});
     if(status != slop::Status::Ok || mip != slop::Status::Ok || std::strcmp(slop::version(), SLOP_VERSION_STRING) != 0) {
         std::printf("FAIL: %s, %s\n", slop::to_string(status), slop::to_string(mip));
+        return 1;
+    }
+    // And back (<slop/decode.hpp>, through <slop/slop.hpp>).
+    std::vector<std::uint8_t> decoded(8 * 8 * 4);
+    const slop::Status back = slop::decode(slop::Format::BC7, out, {.pixels = decoded.data(), .width = 8, .height = 8});
+    if(back != slop::Status::Ok || !slop::decodes_to(slop::Format::BC7, slop::PixelType::RGBA8_UNORM)) {
+        std::printf("FAIL: %s\n", slop::to_string(back));
         return 1;
     }
     std::printf("slop_encoder %s (%s kernels): C++20 headers OK\n", slop::version(), slop::cpu_kernel());

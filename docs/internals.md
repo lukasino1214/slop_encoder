@@ -34,8 +34,8 @@ tier to the next:
   endpoints), and never writes −128.
 - On the real masks and normal maps, Production comes within 0.002 dB of the best any endpoint pair gives, High within
   0.01 dB and Balanced within 0.05 dB. BC5 codes X and Y separately.
-- BC3 alpha uses the D3D rounding too, while slopbench decodes BC3 alpha with bcdec's truncating BC3 path, so its alpha
-  scores can be up to one level off.
+- BC3 alpha uses the D3D rounding too, and so does `slop::decode`, which slopbench decodes with: the encoder is graded
+  on the palette it optimises for.
 
 | Tier | BC6H (UF16 and SF16) |
 |---|---|
@@ -416,3 +416,25 @@ CPU encoder's order, so it gives the bytes of `slop::encode`. Its working memory
   independently, one per thread, and a last judge puts them together. In modes 4 and 5 a thread judges four moves of a
   channel at once, and keeps the error of the channels that do not move.
 - The best candidate of each mode is kept apart. Ties fall as on the CPU: the first in its order counts.
+
+## The decoder
+
+`slop::decode` (`src/decode.cpp`) is scalar for now. Each format has a block function in `src/decode.hpp`, which the
+SIMD kernels and the tests can reuse.
+
+- Arithmetic: bcdec's exact integer formulas, so the output is bcdec's byte for byte. BC1–BC3 colour expands 565 with
+  `(q*527+23)>>6` / `(q*259+33)>>6`, and the thirds and halves are bcdec's multiply-shift forms. BC4, BC5 and BC3
+  alpha use the D3D weights of bcdec's precise path (`{9363 … 56173}` / `{13107 … 52429}`, `+32768 >> 16`). SNORM −128
+  reads as −127.
+- BC3 alpha is the only difference from bcdec: bcdec's BC3 truncates (`/7`, `/5`), where the decoder uses the D3D
+  rounding the encoder optimises for. The values are at most one level apart.
+- BC6H follows bcdec's order: the mode code (2 bits, 3 more if above 1), sign extension, the inverse transform, then
+  unquantize, interpolate and scale by 31/64 (unsigned) or 31/32 of the magnitude (signed). The 4 reserved mode codes
+  give black.
+- BC7: the mode is the lowest set bit, and a first byte of 0 gives transparent black.
+- The decoder shares only constant tables with the encoder kernels. Its helpers are its own, in an anonymous namespace:
+  `tests/check_kernel_objects.cmake` forbids inline functions shared between the kernels' objects (each built for its
+  own instruction set) and baseline code.
+- `decode` writes whole interior blocks straight into the image and stages only the edge blocks.
+- `tests/decode_tests.cpp` checks it against bcdec on a million random blocks per format, with every BC6H mode code,
+  every BC7 mode and the edge cases forced. slopbench's selftest checks it on the round-trip blocks.

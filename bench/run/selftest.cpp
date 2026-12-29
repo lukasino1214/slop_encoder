@@ -1,5 +1,6 @@
 #include <run/selftest.hpp>
 
+#include <bc/bcdec_reference.hpp>
 #include <bc/dds.hpp>
 #include <bc/decode.hpp>
 #include <encoders/registry.hpp>
@@ -656,6 +657,43 @@ namespace slopbench {
             c.check(together > 0.5, "a second busy thread is detected", fmt::format("{:.0f}% extra", together * 100.0));
         }
 
+        // slopbench decodes with slop::decode (bc/decode.hpp): it must give bcdec's pixels for the encoder's blocks of
+        // every format (BC3's alpha against bcdec's precise path, the D3D rounding slop::decode uses).
+        void check_decoder(Checker& c) {
+            fmt::println("slop::decode == bcdec on the round-trip blocks");
+            const ImageRgba8 ldr = pad_to_4(synthetic_image(61, 45));
+            const ImageRgbaF32 hdr = pad_to_4(synthetic_hdr(61, 45));
+            for(const BcFormat format : all_formats) {
+                const FormatInfo& info = format_info(format);
+                const bool is_hdr = format == BcFormat::BC6H;
+                const slop::ImageView view = is_hdr ? slop::ImageView{.pixels = hdr.data.data(), .width = hdr.width, .height = hdr.height, .type = slop::PixelType::RGBA32_FLOAT}
+                                                    : slop::ImageView{.pixels = ldr.data.data(), .width = ldr.width, .height = ldr.height};
+                for(const slop::Quality quality : {slop::Quality::Realtime, slop::Quality::Balanced}) {
+                    std::vector<u8> blocks(compressed_size(format, view.width, view.height));
+                    const slop::Status status = slop::encode(slop_format_of(format), view, blocks, {.quality = quality});
+                    const std::string label = fmt::format("{} slop:{}", info.name, slop::to_string(quality));
+                    if(status != slop::Status::Ok) {
+                        c.check(false, label + " encodes", slop::to_string(status));
+                        continue;
+                    }
+                    bool same = false;
+                    if(is_hdr) {
+                        std::vector<f32> reference(s_cast<usize>(view.width) * view.height * 4);
+                        bcdec_decode_bc6h(blocks, view.width, view.height, reference.data());
+                        same = std::memcmp(decode_bc6h(blocks, view.width, view.height).data.data(), reference.data(), reference.size() * sizeof(f32)) == 0;
+                    } else {
+                        std::vector<u8> reference(s_cast<usize>(view.width) * view.height * 4);
+                        bcdec_decode_ldr(format, blocks, view.width, view.height, reference.data(), true);
+                        if(format == BcFormat::BC1) {
+                            for(usize i = 3; i < reference.size(); i += 4) { reference[i] = 255; }  // as decode_ldr gives it
+                        }
+                        same = decode_ldr(format, blocks, view.width, view.height).data == reference;
+                    }
+                    c.check(same, label + ": slop::decode gives bcdec's pixels");
+                }
+            }
+        }
+
         void check_dds(Checker& c) {
             fmt::println("DDS writer");
             const auto path = std::filesystem::temp_directory_path() / "slopbench-selftest.dds";
@@ -677,6 +715,7 @@ namespace slopbench {
         check_slop(c);
         check_all_encoders(c);
         check_known_blocks(c);
+        check_decoder(c);
         check_thread_guard(c);
         check_dds(c);
         fmt::println("\n{} passed, {} failed", c.passed, c.failed);

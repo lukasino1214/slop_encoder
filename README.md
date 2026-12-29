@@ -127,6 +127,33 @@ written as the positive quiet NaN. A level runs on one thread: a filter reads ne
 filtered apart. Run different images or textures on different threads instead. A 4096 x 4096 RGBA8 image takes about
 80 ms with Kaiser, 55 ms with Mitchell and 45 ms with Box on one core of a Ryzen 9 7950X (sRGB adds under 10%).
 
+## Decoding
+
+`<slop/decode.hpp>` (included by `slop.hpp`) decodes every format back to RGBA pixels, on the CPU:
+
+```cpp
+std::vector<slop::u8> rgba(slop::usize{width} * height * 4);
+const slop::MutableImageView out{.pixels = rgba.data(), .width = width, .height = height};
+const slop::Status s = slop::decode(slop::Format::BC7, blocks, out);
+```
+
+| Format | Decodes to | Channels it does not store |
+|---|---|---|
+| `BC1`, `BC2`, `BC3`, `BC7` | `RGBA8_UNORM` | |
+| `BC4_UNORM`, `BC5_UNORM` | `RGBA8_UNORM` | BC4 gives (R, 0, 0, 255), BC5 (R, G, 0, 255) |
+| `BC4_SNORM`, `BC5_SNORM` | `RGBA8_SNORM` | as above, with A = 127 |
+| `BC6H_UF16`, `BC6H_SF16` | `RGBA16_FLOAT`, `RGBA32_FLOAT` | A = 1.0 |
+
+- The output is bit for bit what [bcdec](https://github.com/iOrange/bcdec) gives (BC4/BC5 with its precise path),
+  except BC3 alpha: it uses the D3D rounding of BC4, the palette the encoder optimises for, where bcdec's BC3 truncates
+  (at most one level apart).
+- Only pixels inside `width × height` are written; row padding is left alone. `decodes_to(format, type)` says which
+  pixel types a format decodes to. `decode_block()` decodes one block to 16 packed pixels.
+- Invalid blocks decode as D3D says: BC7 with a mode byte of 0 to transparent black, the reserved BC6H modes to black.
+- Threads: decode bands whose first row is a multiple of 4, as for `encode` (the header shows how).
+- `blocks` shorter than `compressed_size(format, width, height)` is `Status::InputTooSmall`.
+- This first version is scalar; [docs/performance.md](docs/performance.md#decoding) has its speed against bcdec.
+
 ## On NVIDIA GPUs
 
 `<slop/gpu.hpp>` (target `slop::encoder_cuda`, built when CMake finds nvcc) has one encoder for every format. It gives
@@ -158,7 +185,8 @@ encoder.encode_async(slop::Format::BC7, device_image, {device_blocks, size}, {.q
 - On x86-64, BC1 to BC5 need SSE4.2 (every CPU made since about 2013). On an older CPU they return
   `Status::UnsupportedCpu`; BC6H and BC7 still work, with the same bytes. `cpu_kernel()` says which instruction set
   the encoders run on.
-- Not done yet: rate-distortion optimisation (RDO), decoding and file formats (DDS, KTX2).
+- The decoder allocates nothing either, and needs no particular CPU.
+- Not done yet: rate-distortion optimisation (RDO), SIMD decoding and file formats (DDS, KTX2).
 
 ## Performance
 
@@ -206,7 +234,7 @@ Dependencies are fetched with CPM into `.cache/CPM` and pinned to tags or commit
 | `SLOP_KERNEL_PROFILE` | OFF | count cycles per stage of the kernels, printed by `slopbench kernels` (slower) |
 
 ```
-include/slop/     the public headers: slop.hpp (types.hpp, encode.hpp, mip.hpp) and gpu.hpp
+include/slop/     the public headers: slop.hpp (types.hpp, encode.hpp, mip.hpp, decode.hpp) and gpu.hpp
 src/              the library (C++26 inside); src/cuda/ the CUDA encoder
 tests/            unit tests (doctest) and a C++20-only header check, with their CMakeLists.txt
 examples/         example programs, and a find_package consumer
@@ -226,7 +254,7 @@ All third-party code is fetched at configure time and none of it is vendored:
   - tinyexr (BSD-3), stb (MIT / public domain);
   - bcdec (MIT / Unlicense);
   - FLIP (BSD-3).
-- **Tests**: doctest (MIT).
+- **Tests**: doctest (MIT), and bcdec to check the decoder.
 - **Examples**: stb_image (MIT / public domain).
 - **Reference encoders**:
   - etcpak (BSD-3);

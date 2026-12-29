@@ -29,10 +29,6 @@ namespace slop {
     namespace {
         using namespace detail;
 
-        constexpr u32 format_count = 10;
-
-        [[nodiscard]] auto valid(Format format) -> bool { return static_cast<u32>(format) < format_count; }
-
         constexpr std::array<FormatInfo, format_count> format_table = {{
             {.name = "BC1", .block_bytes = 8, .channels = 4, .is_signed = false, .hdr = false},
             {.name = "BC2", .block_bytes = 16, .channels = 4, .is_signed = false, .hdr = false},
@@ -47,22 +43,6 @@ namespace slop {
         }};
 
         constexpr std::array<const char*, all_qualities.size()> quality_names = {"realtime", "fast", "balanced", "high", "production"};
-
-        // Bytes from one row of pixels to the next, or 0 when the surface is unusable.
-        [[nodiscard]] auto effective_pitch(const ImageView& surface) -> std::size_t {
-            const std::size_t row = static_cast<std::size_t>(surface.width) * pixel_bytes(surface.type);
-            if(surface.row_pitch == 0) { return row; }
-            return surface.row_pitch >= row ? surface.row_pitch : 0;
-        }
-
-        // a * b * c, or SIZE_MAX on overflow.
-        [[nodiscard]] auto checked_product(std::size_t a, std::size_t b, std::size_t c) -> std::size_t {
-            constexpr std::size_t max = std::numeric_limits<std::size_t>::max();
-            if(a != 0 && b > max / a) { return max; }
-            const std::size_t ab = a * b;
-            if(ab != 0 && c > max / ab) { return max; }
-            return ab * c;
-        }
 
         // BC1, BC2 and BC3: the blocks of rows first_row .. first_row + rows - 1 in raster order, in runs of up to
         // color_run blocks, so the colour kernel fills its vectors (one block per lane) and can pack the blocks that
@@ -187,18 +167,19 @@ namespace slop {
         case Status::OutputTooSmall: return "output too small";
         case Status::UnsupportedCpu: return "BC1-BC5 need a CPU with SSE4.2";
         case Status::GpuError: return "no usable CUDA device, or a CUDA call failed";
+        case Status::InputTooSmall: return "input too small";
         }
         return "unknown status";
     }
 
-    auto to_string(Format format) noexcept -> const char* { return valid(format) ? format_table[static_cast<u32>(format)].name : ""; }
+    auto to_string(Format format) noexcept -> const char* { return valid_format(format) ? format_table[static_cast<u32>(format)].name : ""; }
 
     auto to_string(Quality quality) noexcept -> const char* {
         const auto index = static_cast<std::size_t>(quality);
         return index < quality_names.size() ? quality_names[index] : "";
     }
 
-    auto format_info(Format format) noexcept -> FormatInfo { return valid(format) ? format_table[static_cast<u32>(format)] : FormatInfo{}; }
+    auto format_info(Format format) noexcept -> FormatInfo { return valid_format(format) ? format_table[static_cast<u32>(format)] : FormatInfo{}; }
 
     auto accepts(Format format, PixelType type) noexcept -> bool {
         switch(format) {
@@ -217,14 +198,14 @@ namespace slop {
     }
 
     auto compressed_size(Format format, std::uint32_t width, std::uint32_t height) noexcept -> std::size_t {
-        if(!valid(format)) { return 0; }
+        if(!valid_format(format)) { return 0; }
         return checked_product(blocks_for(width), blocks_for(height), format_table[static_cast<u32>(format)].block_bytes);
     }
 
     auto encode(Format format, const ImageView& image, span<u8> out, const EncodeOptions& options) noexcept -> Status {
-        if(!valid(format)) { return Status::InvalidFormat; }
+        if(!valid_format(format)) { return Status::InvalidFormat; }
         if(static_cast<u32>(image.type) > static_cast<u32>(PixelType::RGBA32_FLOAT)) { return Status::UnsupportedPixelType; }
-        const std::size_t pitch = effective_pitch(image);
+        const std::size_t pitch = effective_pitch(image.width, image.row_pitch, image.type);
         if(image.pixels == nullptr || image.width == 0 || image.height == 0 || pitch == 0) { return Status::InvalidImage; }
         if(!accepts(format, image.type)) { return Status::UnsupportedPixelType; }
         const u32 rows = blocks_for(image.height);

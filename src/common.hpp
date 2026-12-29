@@ -68,6 +68,25 @@ namespace slop::detail {
         return 0;
     }
 
+    inline constexpr u32 format_count = 10;
+    [[nodiscard]] constexpr auto valid_format(Format format) -> bool { return static_cast<u32>(format) < format_count; }
+
+    // Bytes from one row of pixels to the next (row_pitch 0: packed), or 0 when that pitch is below one row.
+    [[nodiscard]] constexpr auto effective_pitch(u32 width, usize row_pitch, PixelType type) -> usize {
+        const usize row = static_cast<usize>(width) * pixel_bytes(type);
+        if(row_pitch == 0) { return row; }
+        return row_pitch >= row ? row_pitch : 0;
+    }
+
+    // a * b * c, or SIZE_MAX on overflow.
+    [[nodiscard]] constexpr auto checked_product(usize a, usize b, usize c) -> usize {
+        constexpr usize max = std::numeric_limits<usize>::max();
+        if(a != 0 && b > max / a) { return max; }
+        const usize ab = a * b;
+        if(ab != 0 && c > max / ab) { return max; }
+        return ab * c;
+    }
+
     template<typename T>
     [[nodiscard]] constexpr auto clamp_to(T value, T lo, T hi) -> T {
         return value < lo ? lo : (value > hi ? hi : value);

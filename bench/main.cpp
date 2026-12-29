@@ -1,4 +1,5 @@
 #include <run/corpus.hpp>
+#include <run/decode_bench.hpp>
 #include <run/gpu_runner.hpp>
 #include <run/kernels.hpp>
 #include <run/parallel.hpp>
@@ -589,7 +590,7 @@ auto main(int argc, char** argv) -> i32 {
         parser.positional_help("<run|list|corpus|selftest|kernels|gpu>");
         // clang-format off
         parser.add_options()
-            ("command", "run, list, corpus (decode and describe every image), selftest, kernels (the BC1-BC3 colour, BC4/BC5 channel, BC6H and BC7 kernels of every instruction set on the corpus blocks), or gpu (the CUDA encoders, in builds with SLOP_CUDA)", cxxopts::value<std::string>()->default_value("list"), "<command>")
+            ("command", "run, list, corpus (decode and describe every image), selftest, kernels (the BC1-BC3 colour, BC4/BC5 channel, BC6H and BC7 kernels of every instruction set on the corpus blocks), decode (slop::decode against bcdec on the corpus: speed and agreement), or gpu (the CUDA encoders, in builds with SLOP_CUDA)", cxxopts::value<std::string>()->default_value("list"), "<command>")
             ("assets", "Corpus folder with one subfolder per category", cxxopts::value<std::string>(), "<folder>")
             ("encoders", "Comma-separated encoders (default: all)", cxxopts::value<std::string>(), "<list>")
             ("presets", "Comma-separated presets (default: every preset of each encoder)", cxxopts::value<std::string>(), "<list>")
@@ -646,6 +647,27 @@ auto main(int argc, char** argv) -> i32 {
             fmt::println(stderr, "this build has no CUDA encoder (CMake option SLOP_CUDA)");
             return 1;
 #endif
+        }
+        if(command == "decode") {
+            DecodeBenchOptions options;
+            options.assets = assets;
+            if(result.count("categories") > 0) { options.categories = split_list(result["categories"].as<std::string>()); }
+            if(result.count("filter") > 0) { options.filter = std::regex{result["filter"].as<std::string>(), std::regex::icase}; }
+            options.max_pixels = result["max-pixels"].as<u64>();
+            if(result.count("formats") > 0) {
+                for(const auto& text : split_list(result["formats"].as<std::string>())) {
+                    const auto format = parse_format(text);
+                    if(!format) {
+                        fmt::println(stderr, "unknown format '{}' (bc1, bc2, bc3, bc4, bc5, bc6h, bc7)", text);
+                        return 1;
+                    }
+                    options.formats.push_back(*format);
+                }
+            }
+            options.min_runs = result["min-runs"].as<u32>();
+            options.min_time = result["min-time"].as<f64>();
+            options.core = result["core"].as<u32>();
+            return command_decode(options);
         }
         if(command == "kernels") {
             KernelBenchOptions options;
