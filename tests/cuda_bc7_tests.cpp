@@ -36,7 +36,7 @@ namespace {
     // With exact errors with and without alpha, and with rounded ones.
     void check_weightings(const Image& image) {
         slop::gpu::Encoder encoder;
-        for(const auto& weighting : golden_weightings) { check_all(encoder, image, {.channel_weights = weighting.w}); }
+        for(const auto& weighting : golden_weightings) { check_all(encoder, image, {.channel_weights = rgba_blocks::channel_weights(weighting.w)}); }
         check_all(encoder, image, {.metric = slop::ErrorMetric::Perceptual});
     }
     auto test_image(u32 seed, u32 columns, u32 rows) -> Image { return image_of(flatten(rgba_blocks::make_blocks(seed, columns * rows)), columns); }
@@ -50,7 +50,7 @@ TEST_CASE("BC7: the golden hashes of the CPU encoder") {
         INFO(name);
         const rgba_blocks::Golden* found = rgba_blocks::golden_hash(name);
         REQUIRE(found != nullptr);
-        const slop::EncodeOptions options{.quality = config.tier, .channel_weights = config.weighting->w, .bc7 = {.mode_mask = config.mask}};
+        const slop::EncodeOptions options{.quality = config.tier, .channel_weights = rgba_blocks::channel_weights(config.weighting->w), .bc7 = {.mode_mask = config.mask}};
         CHECK(hash_of(gpu_encode(encoder, image.view(), options, Format::BC7)) == found->hash);
     }
 }
@@ -117,20 +117,20 @@ TEST_CASE("BC7: every mode by itself, and other masks") {
     // 0: every mode. Then: the opaque ones; pairs whose first step is a fallback; what is left without the modes Realtime tries.
     for(const u8 mask : {u8{0x00}, u8{0x0F}, u8{0x05}, u8{0x30}, u8{0x0C}, u8{0x84}, u8{0x0D}, u8{0x8D}, u8{0x28}}) { masks.push_back(mask); }
     for(const u8 mask : masks) {
-        for(const auto* weighting : {&golden_weightings[0], &golden_weightings[1], &golden_weightings[2]}) { check_all(encoder, image, {.channel_weights = weighting->w, .bc7 = {.mode_mask = mask}}); }
+        for(const auto* weighting : {&golden_weightings[0], &golden_weightings[1], &golden_weightings[2]}) { check_all(encoder, image, {.channel_weights = rgba_blocks::channel_weights(weighting->w), .bc7 = {.mode_mask = mask}}); }
     }
 }
 
 TEST_CASE("BC7: any channel weights") {
     // Some that add up to 16 or just above, where the CPU encoder's integer totals end; very small and very large ones, also
     // together; and those that both encoders replace.
-    const std::array<float, 4> weights[] = {{0, 0, 0, 0}, {1, 0, 0, 0}, {0, 0, 0, 1}, {0, 1, 0, 1}, {1, 0, 1, 1}, {4, 4, 4, 4}, {13, 1, 1, 1}, {5, 5, 5, 2}, {16, 0, 0, 0}, {16, 0, 0, 1}, {4, 4, 4, 4.0001f},
+    const slop::array<float, 4> weights[] = {{0, 0, 0, 0}, {1, 0, 0, 0}, {0, 0, 0, 1}, {0, 1, 0, 1}, {1, 0, 1, 1}, {4, 4, 4, 4}, {13, 1, 1, 1}, {5, 5, 5, 2}, {16, 0, 0, 0}, {16, 0, 0, 1}, {4, 4, 4, 4.0001f},
         {0.5f, 0.5f, 0.5f, 0.5f}, {1000, 1, 0.001f, 1}, {0.3f, 0, 0.7f, 2}, {0.001f, 0.001f, 0.001f, 0.001f}, {0.001f, 0.003f, 0.01f, 0.001f}, {1e13f, 1e13f, 1e13f, 1e13f}, {1e13f, 1, 0.001f, 1}, {1, 0.001f, 1, 1e13f}, {1e-37f, 1e-37f, 1e-37f, 1e-37f},
         {1e-20f, 3e-20f, 1e-19f, 1e-20f}, {1e25f, 1, 1e-25f, 1},
         {7e28f, 7e28f, 7e28f, 7e28f}, {1e38f, 1, 1, 1e38f}, {-1, 1, 1, 1}, {NAN, 1, INFINITY, 1}, {1, 1, 1, -INFINITY}, {1, 1, 1, 1000}};
     const Image image = test_image(77, 32, 24);
     slop::gpu::Encoder encoder;
-    for(const std::array<float, 4>& w : weights) {
+    for(const slop::array<float, 4>& w : weights) {
         for(const slop::ErrorMetric metric : {slop::ErrorMetric::Uniform, slop::ErrorMetric::Perceptual}) { check_all(encoder, image, {.metric = metric, .channel_weights = w}); }
     }
 }
@@ -140,7 +140,7 @@ TEST_CASE("BC7: a valid block whatever the weights") {
     // block, but never leaves one out or writes one without a mode.
     const Image image = test_image(78, 64, 24);
     slop::gpu::Encoder encoder;
-    for(const std::array<float, 4>& w : {std::array<float, 4>{1e-20f, 1e-20f, 1e-20f, 1e-20f}, {1e-38f, 1e-38f, 1e-38f, 1e-38f}, {1e-38f, 1e-40f, 1e-42f, 1e-41f}, {1, 1e-30f, 1e-38f, 1e-44f}, {1e-8f, 0, 1e-8f, 7e28f}, {1e25f, 1, 1e-25f, 1}}) {
+    for(const slop::array<float, 4>& w : {slop::array<float, 4>{1e-20f, 1e-20f, 1e-20f, 1e-20f}, {1e-38f, 1e-38f, 1e-38f, 1e-38f}, {1e-38f, 1e-40f, 1e-42f, 1e-41f}, {1, 1e-30f, 1e-38f, 1e-44f}, {1e-8f, 0, 1e-8f, 7e28f}, {1e25f, 1, 1e-25f, 1}}) {
         for(const slop::Quality tier : all_qualities) {
             for(const u32 mask : {0xFFu, 0x0Fu, 0x02u, 0x04u, 0x80u, 0xBFu}) {
                 const slop::EncodeOptions options{.quality = tier, .channel_weights = w, .bc7 = {.mode_mask = static_cast<u8>(mask)}};
@@ -165,7 +165,7 @@ TEST_CASE("BC7: every size, pitch and alignment, on the host and the device path
     for(const Size size : {Size{1, 1}, Size{2, 3}, Size{4, 4}, Size{5, 4}, Size{3, 17}, Size{127, 1}, Size{1, 130}, Size{34, 63}, Size{129, 130}, Size{256, 255}}) {
         const std::size_t row = static_cast<std::size_t>(size.width) * 4;
         for(const std::size_t pitch : {row, row + 1, row + 4, row + 12, row + 100, (row + 31) / 16 * 16}) {
-            const slop::EncodeOptions options{.quality = all_qualities[turn % all_qualities.size()], .channel_weights = golden_weightings[turn / 5 % 2].w};
+            const slop::EncodeOptions options{.quality = all_qualities[turn % all_qualities.size()], .channel_weights = rgba_blocks::channel_weights(golden_weightings[turn / 5 % 2].w)};
             ++turn;
             const Image image = image_of(pixels, 64, size.width, size.height, pitch);
             INFO(size.width << " x " << size.height << ", pitch " << pitch << ", " << name_of(options));

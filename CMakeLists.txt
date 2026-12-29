@@ -204,7 +204,7 @@ if(SLOP_INSTALL)
         ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
         LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
         RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
-    install(FILES "include/slop/slop.hpp" "include/slop/types.hpp" "include/slop/encode.hpp" "include/slop/export.hpp"
+    install(FILES "include/slop/slop.hpp" "include/slop/base.hpp" "include/slop/types.hpp" "include/slop/encode.hpp" "include/slop/export.hpp"
         "${PROJECT_BINARY_DIR}/include/slop/version.hpp" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/slop")
     install(EXPORT slop_encoder_targets NAMESPACE slop:: DESTINATION "${SLOP_CMAKE_DIR}")
     if(SLOP_CUDA)

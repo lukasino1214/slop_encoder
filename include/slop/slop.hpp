@@ -5,12 +5,13 @@
 //   #include <slop/slop.hpp>
 //
 //   const slop::ImageView image{.pixels = rgba8, .width = width, .height = height};
-//   std::vector<std::uint8_t> blocks(slop::compressed_size(slop::Format::BC7, width, height));
+//   std::vector<slop::u8> blocks(slop::compressed_size(slop::Format::BC7, width, height));
 //   if(const slop::Status s = slop::encode(slop::Format::BC7, image, blocks, {.quality = slop::Quality::High}); s != slop::Status::Ok) {
 //       std::puts(slop::to_string(s));
 //   }
 //
 // The encoders for NVIDIA GPUs are in <slop/gpu.hpp> (CMake target slop::encoder_cuda).
 
+#include <slop/base.hpp>
 #include <slop/encode.hpp>
 #include <slop/types.hpp>

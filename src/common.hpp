@@ -28,15 +28,17 @@
 #endif
 
 namespace slop::detail {
-    using u8 = std::uint8_t;
-    using u16 = std::uint16_t;
-    using u32 = std::uint32_t;
-    using u64 = std::uint64_t;
-    using i8 = std::int8_t;
-    using i16 = std::int16_t;
-    using i32 = std::int32_t;
-    using i64 = std::int64_t;
-    using f32 = float;
+    // The short names of <slop/base.hpp>, also members of detail so that a using-directive for it brings them along.
+    using slop::u8;
+    using slop::u16;
+    using slop::u32;
+    using slop::u64;
+    using slop::i8;
+    using slop::i16;
+    using slop::i32;
+    using slop::i64;
+    using slop::f32;
+    using slop::usize;
 
     // One 4x4 block of RGB half floats (raw bits), 3 per pixel.
     using BlockHalf = std::array<u16, 48>;

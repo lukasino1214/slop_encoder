@@ -190,10 +190,10 @@ TEST_CASE("BC2 and BC3: alpha does not matter to the colours, nor do BC1's optio
 
 TEST_CASE("BC2 and BC3: any channel weights") {
     const Image image = image_of(mixed_blocks(32 * 32, 77), 32);
-    const std::array<float, 4> weights[] = {{0, 0, 0, 0}, {1, 0, 0, 1}, {0, 1, 0, 1}, {0, 0, 1, 1}, {0.5f, 0.5f, 0.5f, 0}, {16, 0, 0, 1}, {17, 1, 1, 1}, {1000, 1, 0.001f, 1}, {0.3f, 0, 0.7f, 1000},
+    const slop::array<float, 4> weights[] = {{0, 0, 0, 0}, {1, 0, 0, 1}, {0, 1, 0, 1}, {0, 0, 1, 1}, {0.5f, 0.5f, 0.5f, 0}, {16, 0, 0, 1}, {17, 1, 1, 1}, {1000, 1, 0.001f, 1}, {0.3f, 0, 0.7f, 1000},
         {1e-20f, 1e-20f, 1e-20f, 1}, {1e20f, 1e20f, 1e20f, 1}, {1e-30f, 1, 1e30f, 1}, {1e-41f, 3e-41f, 1e-41f, 1}, {1e30f, 1e30f, 1e30f, 1}, {-1, 2, std::numeric_limits<float>::infinity(), 1},
         {std::numeric_limits<float>::quiet_NaN(), 1, 1, 1}};
-    for(const std::array<float, 4>& w : weights) {
+    for(const slop::array<float, 4>& w : weights) {
         for(const slop::ErrorMetric metric : {slop::ErrorMetric::Uniform, slop::ErrorMetric::Perceptual}) {
             INFO("weights " << w[0] << " " << w[1] << " " << w[2] << std::string{metric == slop::ErrorMetric::Perceptual ? " perceptual" : ""});
             check_all(image, {.metric = metric, .channel_weights = w});

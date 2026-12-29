@@ -19,6 +19,7 @@
 #include <cstring>
 #include <limits>
 #include <set>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -1237,7 +1238,7 @@ TEST_CASE("BC7: a later tier never raises the error of any block") {
     // Uniform weights (the error over RGBA) and alpha weight 0 (over RGB).
     for(const u32 channels : {4u, 3u}) {
         CAPTURE(channels);
-        const std::array<f32, 4> weights = {1, 1, 1, channels == 4 ? 1.0f : 0.0f};
+        const slop::array<f32, 4> weights = {1, 1, 1, channels == 4 ? 1.0f : 0.0f};
         for(std::size_t n = 0; n < images.size(); ++n) {
             CAPTURE(n);
             const Image& image = images[n];

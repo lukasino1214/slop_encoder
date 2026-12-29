@@ -97,10 +97,10 @@ TEST_CASE("BC1: surfaces of more than one run of blocks") {
 TEST_CASE("BC1: any channel weights") {
     const Image image = image_of(make_blocks(32 * 32, 77), 32);
     slop::gpu::Encoder encoder;
-    const std::array<float, 4> weights[] = {{0, 0, 0, 0}, {1, 0, 0, 1}, {0, 1, 0, 1}, {0, 0, 1, 1}, {0.5f, 0.5f, 0.5f, 1}, {16, 0, 0, 1}, {17, 1, 1, 1}, {1000, 1, 0.001f, 1}, {0.3f, 0, 0.7f, 1},
+    const slop::array<float, 4> weights[] = {{0, 0, 0, 0}, {1, 0, 0, 1}, {0, 1, 0, 1}, {0, 0, 1, 1}, {0.5f, 0.5f, 0.5f, 1}, {16, 0, 0, 1}, {17, 1, 1, 1}, {1000, 1, 0.001f, 1}, {0.3f, 0, 0.7f, 1},
         {1e-20f, 1e-20f, 1e-20f, 1}, {1e20f, 1e20f, 1e20f, 1}, {1e-30f, 1, 1e30f, 1}, {1e-41f, 3e-41f, 1e-41f, 1}, {1e30f, 1e30f, 1e30f, 1}, {-1, 2, std::numeric_limits<float>::infinity(), 1},
         {std::numeric_limits<float>::quiet_NaN(), 1, 1, 1}};
-    for(const std::array<float, 4>& w : weights) {
+    for(const slop::array<float, 4>& w : weights) {
         for(const slop::Quality tier : all_qualities) {
             for(const slop::ErrorMetric metric : {slop::ErrorMetric::Uniform, slop::ErrorMetric::Perceptual}) {
                 for(const u32 threshold : {0u, 128u}) {

@@ -8,13 +8,13 @@ A fast, high-quality BCn texture encoder for C++20: BC1 to BC7 on the CPU, and t
 - **One function call.** No context to create, no allocation, no threads started, no exceptions.
 - **The same bytes everywhere**: for the same input and options, on every CPU (SSE4.2, AVX2, AVX-512, picked at run
   time) and on the GPU.
-- **No dependencies.** The headers need C++20 only.
+- **No dependencies.** The headers need C++20 only, and of the standard library just `<cstddef>` and `<cstdint>`: the interface has its own `slop::span` and `slop::array`, and short type names (`slop::u8`, `u32`, `f32`, `usize`, ...).
 
 ```cpp
 #include <slop/slop.hpp>
 
 const slop::ImageView image{.pixels = rgba8, .width = width, .height = height};
-std::vector<std::uint8_t> blocks(slop::compressed_size(slop::Format::BC7, width, height));
+std::vector<slop::u8> blocks(slop::compressed_size(slop::Format::BC7, width, height));
 if(const slop::Status s = slop::encode(slop::Format::BC7, image, blocks, {.quality = slop::Quality::High}); s != slop::Status::Ok) {
     std::fprintf(stderr, "slop: %s\n", slop::to_string(s));
 }
@@ -82,14 +82,14 @@ The library never starts threads. To use several, encode bands of the image: vie
 a multiple of 4. Each band gives exactly its slice of the whole image's blocks, so they join with no seams.
 
 ```cpp
-const std::uint32_t band = 64;                                    // pixel rows per band: a multiple of 4
-const std::size_t row_bytes = slop::compressed_size(format, width, 4);  // one row of blocks
+const slop::u32 band = 64;                                          // pixel rows per band: a multiple of 4
+const slop::usize row_bytes = slop::compressed_size(format, width, 4);  // one row of blocks
 std::vector<std::jthread> threads;
-for(std::uint32_t y = 0; y < height; y += band) {
+for(slop::u32 y = 0; y < height; y += band) {
     threads.emplace_back([&, y] {
-        const std::uint32_t rows = std::min(band, height - y);
+        const slop::u32 rows = std::min(band, height - y);
         const slop::ImageView part{.pixels = pixels + y * pitch, .width = width, .height = rows, .row_pitch = pitch};
-        (void)slop::encode(format, part, std::span(blocks).subspan(y / 4 * row_bytes, slop::compressed_size(format, width, rows)), options);
+        (void)slop::encode(format, part, slop::span<slop::u8>(blocks).subspan(y / 4 * row_bytes, slop::compressed_size(format, width, rows)), options);
     });
 }
 ```

@@ -221,7 +221,7 @@ namespace slop {
         return checked_product(blocks_for(width), blocks_for(height), format_table[static_cast<u32>(format)].block_bytes);
     }
 
-    auto encode(Format format, const ImageView& image, std::span<std::uint8_t> out, const EncodeOptions& options) noexcept -> Status {
+    auto encode(Format format, const ImageView& image, span<u8> out, const EncodeOptions& options) noexcept -> Status {
         if(!valid(format)) { return Status::InvalidFormat; }
         if(static_cast<u32>(image.type) > static_cast<u32>(PixelType::RGBA32_FLOAT)) { return Status::UnsupportedPixelType; }
         const std::size_t pitch = effective_pitch(image);

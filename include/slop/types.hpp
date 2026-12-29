@@ -2,18 +2,15 @@
 
 // slop_encoder: the types every part of the interface shares. Formats, the pixels to encode, status codes and sizes.
 //
-// The public headers need C++20 and nothing else. <slop/slop.hpp> includes this one and <slop/encode.hpp>.
+// The public headers need C++20, and of the standard library only <cstddef> and <cstdint> (<slop/base.hpp>). <slop/slop.hpp> includes this one and <slop/encode.hpp>.
 
+#include <slop/base.hpp>
 #include <slop/export.hpp>
 #include <slop/version.hpp>
 
-#include <array>
-#include <cstddef>
-#include <cstdint>
-
 namespace slop {
     // Block-compressed formats. Each stores 4x4 pixel blocks of 8 or 16 bytes, in row-major block order.
-    enum class Format : std::uint8_t {
+    enum class Format : u8 {
         BC1,        // RGB, optional 1-bit alpha (punch-through), 8 bytes per block
         BC2,        // RGB + explicit 4-bit alpha, 16 bytes
         BC3,        // RGB + interpolated alpha, 16 bytes
@@ -26,11 +23,11 @@ namespace slop {
         BC7,        // RGB or RGBA, 16 bytes
     };
 
-    inline constexpr std::array all_formats = {Format::BC1, Format::BC2, Format::BC3, Format::BC4_UNORM, Format::BC4_SNORM, Format::BC5_UNORM,
+    inline constexpr array all_formats = {Format::BC1, Format::BC2, Format::BC3, Format::BC4_UNORM, Format::BC4_SNORM, Format::BC5_UNORM,
         Format::BC5_SNORM, Format::BC6H_UF16, Format::BC6H_SF16, Format::BC7};
 
     // Layout of the source pixels: always four interleaved channels, RGBA.
-    enum class PixelType : std::uint8_t {
+    enum class PixelType : u8 {
         RGBA8_UNORM,   // 4 x uint8, 0..255 (sRGB or linear: the encoder works on the stored values)
         RGBA8_SNORM,   // 4 x int8, -127..127 (-128 is read as -127)
         RGBA16_FLOAT,  // 4 x IEEE half float
@@ -41,13 +38,13 @@ namespace slop {
     // past the image repeat its last column and row.
     struct ImageView {
         const void* pixels = nullptr;
-        std::uint32_t width = 0;
-        std::uint32_t height = 0;
-        std::size_t row_pitch = 0;  // bytes from one row to the next; 0 = tightly packed (width * pixel size)
+        u32 width = 0;
+        u32 height = 0;
+        usize row_pitch = 0;  // bytes from one row to the next; 0 = tightly packed (width * pixel size)
         PixelType type = PixelType::RGBA8_UNORM;
     };
 
-    enum class Status : std::uint8_t {
+    enum class Status : u8 {
         Ok,
         InvalidFormat,         // not a Format value
         InvalidImage,          // null pixels, zero width or height, or row_pitch smaller than one row
@@ -59,8 +56,8 @@ namespace slop {
 
     struct FormatInfo {
         const char* name = "";        // "BC1", "BC4_SNORM", ...
-        std::uint32_t block_bytes = 0;
-        std::uint32_t channels = 0;   // channels stored: 1 (BC4), 2 (BC5), 3 (BC1 opaque, BC6H), 4 (BC1 with alpha, BC2, BC3, BC7)
+        u32 block_bytes = 0;
+        u32 channels = 0;   // channels stored: 1 (BC4), 2 (BC5), 3 (BC1 opaque, BC6H), 4 (BC1 with alpha, BC2, BC3, BC7)
         bool is_signed = false;       // SNORM or SF16
         bool hdr = false;             // half-float data (BC6H)
     };
@@ -81,11 +78,11 @@ namespace slop {
     [[nodiscard]] SLOP_API auto accepts(Format format, PixelType type) noexcept -> bool;
 
     // Blocks across or down for a size in pixels.
-    [[nodiscard]] constexpr auto blocks_for(std::uint32_t pixels) noexcept -> std::uint32_t { return pixels / 4 + (pixels % 4 != 0 ? 1u : 0u); }
+    [[nodiscard]] constexpr auto blocks_for(u32 pixels) noexcept -> u32 { return pixels / 4 + (pixels % 4 != 0 ? 1u : 0u); }
 
     // Bytes of the compressed image: whole blocks, rounded up. 0 for an invalid format; SIZE_MAX when the size does not
-    // fit in std::size_t (encode() then returns OutputTooSmall for any buffer).
-    [[nodiscard]] SLOP_API auto compressed_size(Format format, std::uint32_t width, std::uint32_t height) noexcept -> std::size_t;
+    // fit in usize (encode() then returns OutputTooSmall for any buffer).
+    [[nodiscard]] SLOP_API auto compressed_size(Format format, u32 width, u32 height) noexcept -> usize;
 
     // The library's version, SLOP_VERSION_STRING of the build it comes from ("0.8.0").
     [[nodiscard]] SLOP_API auto version() noexcept -> const char*;

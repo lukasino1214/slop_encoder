@@ -28,16 +28,16 @@ namespace slop::gpu {
     // Pixels in device memory: as ImageView, but a type of its own, so that host and device memory are not mixed up.
     struct DeviceImageView {
         const void* pixels = nullptr;
-        std::uint32_t width = 0;
-        std::uint32_t height = 0;
-        std::size_t row_pitch = 0;  // 0 = tightly packed
+        u32 width = 0;
+        u32 height = 0;
+        usize row_pitch = 0;  // 0 = tightly packed
         PixelType type = PixelType::RGBA8_UNORM;
     };
 
     // Bytes in device memory.
     struct DeviceBuffer {
         void* data = nullptr;
-        std::size_t size = 0;
+        usize size = 0;
     };
 
     // Whether this machine has a CUDA device the encoder can run on.
@@ -59,14 +59,14 @@ namespace slop::gpu {
 
         // Allocates what encodes of up to width x height of this format and pixel type need, at this quality and the faster
         // ones, so that they allocate nothing. host_staging: also the device copies encode() makes of the image and blocks.
-        [[nodiscard]] auto reserve(Format format, PixelType type, std::uint32_t width, std::uint32_t height, Quality quality = Quality::Production,
+        [[nodiscard]] auto reserve(Format format, PixelType type, u32 width, u32 height, Quality quality = Quality::Production,
             bool host_staging = false) noexcept -> Status;
 
         // Frees all the device memory and the stream the encoder holds. The next encode allocates again.
         void release() noexcept;
 
         // Host to host, blocking: uploads the image, encodes it and copies the blocks to out.
-        [[nodiscard]] auto encode(Format format, const ImageView& image, std::span<std::uint8_t> out, const EncodeOptions& options = {}) noexcept -> Status;
+        [[nodiscard]] auto encode(Format format, const ImageView& image, span<u8> out, const EncodeOptions& options = {}) noexcept -> Status;
 
         // Device to device, asynchronous: returns once the work is queued on the stream. image.pixels and out must stay valid
         // until the stream has run it. Any size, pitch and alignment; pixels and pitch at multiples of 16 bytes, and out at

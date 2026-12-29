@@ -24,7 +24,7 @@ namespace {
     auto name_of(Format format, Quality tier) -> std::string { return std::string{slop::format_info(format).name} + " " + std::string{slop::to_string(tier)}; }
 
     using Half4 = std::array<u16, 4>;
-    using Float4 = std::array<f32, 4>;
+    using Float4 = slop::array<f32, 4>;
 
     // The blocks as pixels, with something in the alpha channel that must not matter.
     auto pixels_of(const std::vector<Halves>& blocks) -> std::vector<Half4> {
@@ -164,12 +164,12 @@ TEST_CASE("BC6H: halves as floats give the same blocks") {
 
 TEST_CASE("BC6H: any channel weights") {
     // (To 1e25, as the header says.)
-    const std::array<float, 4> weights[] = {{0, 0, 0, 0}, {1, 0, 0, 1}, {0, 1, 0, 1}, {0, 0, 1, 1}, {0.5f, 0.5f, 0.5f, 1}, {16, 0, 0, 1}, {1000, 1, 0.001f, 1}, {0.3f, 0, 0.7f, 1},
+    const slop::array<float, 4> weights[] = {{0, 0, 0, 0}, {1, 0, 0, 1}, {0, 1, 0, 1}, {0, 0, 1, 1}, {0.5f, 0.5f, 0.5f, 1}, {16, 0, 0, 1}, {1000, 1, 0.001f, 1}, {0.3f, 0, 0.7f, 1},
         {1e-20f, 1e-20f, 1e-20f, 1}, {1e-38f, 1e-40f, 1e-42f, 1}, {1e25f, 1e25f, 1e25f, 1}, {1e25f, 1, 1e-25f, 1}, {-1, 1, 1, 1}, {NAN, 1, INFINITY, 1}, {1, 1, 1, 0}};
     slop::gpu::Encoder encoder;
     for(const Format format : formats) {
         const Image image = hdr_image(hdr::make_blocks(32 * 32, 77, format == Format::BC6H_SF16), 32);
-        for(const std::array<float, 4>& w : weights) {
+        for(const slop::array<float, 4>& w : weights) {
             for(const slop::ErrorMetric metric : {slop::ErrorMetric::Uniform, slop::ErrorMetric::Perceptual}) {
                 for(const Quality tier : all_qualities) {
                     INFO(name_of(format, tier) << ", weights " << w[0] << " " << w[1] << " " << w[2] << (metric == slop::ErrorMetric::Perceptual ? ", perceptual" : ""));

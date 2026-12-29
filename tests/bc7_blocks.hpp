@@ -86,6 +86,9 @@ namespace slop_test::rgba_blocks {
     inline const std::array<f32, 4> no_alpha = {1, 1, 1, 0};
     inline const std::array<f32, 4> heavy_alpha = {0.5f, 1.0f, 0.25f, 3.0f};
 
+    // The weights as EncodeOptions::channel_weights takes them.
+    inline auto channel_weights(const std::array<f32, 4>& w) -> slop::array<f32, 4> { return {w[0], w[1], w[2], w[3]}; }
+
     inline auto flatten(const std::vector<Pixels>& blocks) -> std::vector<u32> {
         std::vector<u32> pixels;
         for(const auto& b : blocks) { pixels.insert(pixels.end(), b.begin(), b.end()); }

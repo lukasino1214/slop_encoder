@@ -146,7 +146,7 @@ namespace slop::gpu {
         return c->reserve_host(format, type, width, height) ? Status::Ok : Status::GpuError;
     }
 
-    auto Encoder::encode(Format format, const ImageView& image, std::span<std::uint8_t> out, const EncodeOptions& options) noexcept -> Status {
+    auto Encoder::encode(Format format, const ImageView& image, span<u8> out, const EncodeOptions& options) noexcept -> Status {
         if(format_info(format).block_bytes == 0) { return Status::InvalidFormat; }
         if(const Status s = detail::gpu::check(format, image, out.size()); s != Status::Ok) { return s; }
         Impl* const c = impl();
