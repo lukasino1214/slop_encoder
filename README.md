@@ -277,3 +277,7 @@ All third-party code is fetched at configure time and none of it is vendored:
   - Basis Universal (Apache-2.0).
 
 Check each licence before redistributing anything.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Third-party code keeps its own licence.
