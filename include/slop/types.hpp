@@ -2,7 +2,7 @@
 
 // slop_encoder: the types every part of the interface shares. Formats, the pixels to encode, status codes and sizes.
 //
-// The public headers need C++20, and of the standard library only <cstddef> and <cstdint> (<slop/base.hpp>). <slop/slop.hpp> includes this one and <slop/encode.hpp>.
+// The public headers need C++20, and of the standard library only <cstddef> and <cstdint> (<slop/base.hpp>). <slop/slop.hpp> includes this one, <slop/encode.hpp> and <slop/mip.hpp>.
 
 #include <slop/base.hpp>
 #include <slop/export.hpp>
@@ -47,7 +47,7 @@ namespace slop {
     enum class Status : u8 {
         Ok,
         InvalidFormat,         // not a Format value
-        InvalidImage,          // null pixels, zero width or height, or row_pitch smaller than one row
+        InvalidImage,          // null pixels, zero width or height, or row_pitch smaller than one row (downsample: also an output of the wrong size or type)
         UnsupportedPixelType,  // the format does not accept this pixel type (see accepts())
         OutputTooSmall,        // out has fewer bytes than compressed_size()
         UnsupportedCpu,        // BC1-BC5 on an x86-64 CPU without SSE4.2 (made before about 2013)

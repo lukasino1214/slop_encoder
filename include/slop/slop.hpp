@@ -10,8 +10,11 @@
 //       std::puts(slop::to_string(s));
 //   }
 //
+// <slop/mip.hpp> (included here) makes the mip levels to encode: downsample().
+//
 // The encoders for NVIDIA GPUs are in <slop/gpu.hpp> (CMake target slop::encoder_cuda).
 
 #include <slop/base.hpp>
 #include <slop/encode.hpp>
+#include <slop/mip.hpp>
 #include <slop/types.hpp>

@@ -39,6 +39,8 @@ constexpr auto span_works() -> bool {
 }
 static_assert(span_works());
 static_assert(slop::all_qualities.size() == 5);
+static_assert(slop::mip_count(4096, 2048) == 13 && slop::mip_extent(4096, 1) == 2048);
+static_assert(slop::MipOptions{}.filter == slop::MipFilter::Kaiser);
 
 int main() {
     std::vector<std::uint8_t> pixels(8 * 8 * 4);
@@ -46,8 +48,11 @@ int main() {
     const slop::ImageView image{.pixels = pixels.data(), .width = 8, .height = 8};
     std::vector<std::uint8_t> out(slop::compressed_size(slop::Format::BC7, 8, 8));
     const slop::Status status = slop::encode(slop::Format::BC7, image, out, {.quality = slop::Quality::Realtime});
-    if(status != slop::Status::Ok || std::strcmp(slop::version(), SLOP_VERSION_STRING) != 0) {
-        std::printf("FAIL: %s\n", slop::to_string(status));
+    std::vector<std::uint8_t> half_size(4 * 4 * 4);
+    const slop::MutableImageView next{.pixels = half_size.data(), .width = 4, .height = 4};
+    const slop::Status mip = slop::downsample(image, next, {.srgb = true});
+    if(status != slop::Status::Ok || mip != slop::Status::Ok || std::strcmp(slop::version(), SLOP_VERSION_STRING) != 0) {
+        std::printf("FAIL: %s, %s\n", slop::to_string(status), slop::to_string(mip));
         return 1;
     }
     std::printf("slop_encoder %s (%s kernels): C++20 headers OK\n", slop::version(), slop::cpu_kernel());

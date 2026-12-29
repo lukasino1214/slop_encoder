@@ -5,6 +5,7 @@ A fast, high-quality BCn texture encoder for C++20: BC1 to BC7 on the CPU, and t
 - **Every BCn format**: BC1, BC2, BC3, BC4 and BC5 (UNORM and SNORM), BC6H (UF16 and SF16) and BC7.
 - **Five quality levels**, from Realtime to Production. In the benchmarks so far every level is on the speed/quality
   front against the other encoders ([performance](docs/performance.md)).
+- **Mipmaps**: `downsample()` makes each level (Kaiser, Box or Mitchell; sRGB, normal maps, alpha coverage).
 - **One function call.** No context to create, no allocation, no threads started, no exceptions.
 - **The same bytes everywhere**: for the same input and options, on every CPU (SSE4.2, AVX2, AVX-512, picked at run
   time) and on the GPU.
@@ -98,6 +99,33 @@ for(slop::u32 y = 0; y < height; y += band) {
 it to BC7 on every core and writes a .dds file. Build it with `-DSLOP_BUILD_EXAMPLES=ON`, then run
 `slop_encode_image photo.png photo.dds high`.
 
+## Mipmaps
+
+`slop::downsample(image, out, options)` writes the next mip level of an image (4096 x 4096 to 2048 x 2048); `encode()`
+then compresses each level. `out` is `mip_extent(width, 1)` x `mip_extent(height, 1)` pixels of the same type, and
+`mip_count(width, height)` is the number of levels down to 1 x 1.
+
+```cpp
+const slop::MutableImageView next{.pixels = half_size.data(), .width = slop::mip_extent(width, 1), .height = slop::mip_extent(height, 1)};
+slop::downsample(image, next, {.srgb = true});  // a colour texture: filtered in linear light, with Kaiser
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `filter` | `Kaiser` | `Kaiser` (windowed sinc, width 3, alpha 4: the sharpest), `Box` (the average: no ringing, softer), `Mitchell` (a cubic between the two) |
+| `edge` | `Clamp` | `Clamp` repeats the edge pixels; `Wrap` reads the other side, for tiling textures |
+| `srgb` | `false` | RGBA8_UNORM colour in sRGB: filtered in linear light, or the levels come out too dark |
+| `premultiply_alpha` | `false` | the colour is filtered weighted by alpha, so transparent pixels do not bleed into visible ones (input and output keep straight alpha) |
+| `normal_map` | `false` | RGB is a vector (XYZ): filtered, then made unit length again |
+| `alpha_cutoff`, `coverage` | `0`, `-1` | alpha-tested textures: the output's alpha is scaled so that the share of pixels with alpha at or above the cutoff stays `coverage`. Pass `alpha_coverage(level0, cutoff)` for every level of a chain. |
+
+Which filter: `Kaiser` for colour (albedo), `Box` for masks, roughness and normal maps, `Mitchell` for HDR or where
+Kaiser's slight ringing shows. Odd sizes are filtered at their true ratio (5 to 2 pixels), so no row or column is
+dropped. Like `encode()`, it allocates nothing and gives the same bytes on every CPU. A level runs on one thread: a
+filter reads neighbouring rows, so bands cannot be filtered apart. Run different images or textures on different
+threads instead. A 4096 x 4096 RGBA8 image takes about 0.3 s with Kaiser, 0.2 s with Mitchell and 0.07 s with Box on one
+core of a Ryzen 9 7950X (sRGB adds under 10%).
+
 ## On NVIDIA GPUs
 
 `<slop/gpu.hpp>` (target `slop::encoder_cuda`, built when CMake finds nvcc) has one encoder for every format. It gives
@@ -129,7 +157,7 @@ encoder.encode_async(slop::Format::BC7, device_image, {device_blocks, size}, {.q
 - On x86-64, BC1 to BC5 need SSE4.2 (every CPU made since about 2013). On an older CPU they return
   `Status::UnsupportedCpu`; BC6H and BC7 still work, with the same bytes. `cpu_kernel()` says which instruction set
   the encoders run on.
-- Not done yet: rate-distortion optimisation (RDO), decoding, mipmaps and file formats (DDS, KTX2).
+- Not done yet: rate-distortion optimisation (RDO), decoding and file formats (DDS, KTX2).
 
 ## Performance
 
@@ -177,7 +205,7 @@ Dependencies are fetched with CPM into `.cache/CPM` and pinned to tags or commit
 | `SLOP_KERNEL_PROFILE` | OFF | count cycles per stage of the kernels, printed by `slopbench kernels` (slower) |
 
 ```
-include/slop/     the public headers: slop.hpp (types.hpp, encode.hpp) and gpu.hpp
+include/slop/     the public headers: slop.hpp (types.hpp, encode.hpp, mip.hpp) and gpu.hpp
 src/              the library (C++26 inside); src/cuda/ the CUDA encoder
 tests/            unit tests (doctest) and a C++20-only header check, with their CMakeLists.txt
 examples/         example programs, and a find_package consumer

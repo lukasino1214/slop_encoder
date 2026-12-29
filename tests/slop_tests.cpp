@@ -1647,3 +1647,273 @@ TEST_CASE("BC4, BC5 and BC3 alpha: the bytes are those of version 0.4.0") {
     INFO("missing golden hashes:\n" << missing);
     CHECK(missing.empty());
 }
+
+// ---- Mipmaps (slop/mip.hpp) ---------------------------------------------------------------------------------------
+
+namespace {
+    constexpr std::array all_filters = {slop::MipFilter::Kaiser, slop::MipFilter::Box, slop::MipFilter::Mitchell};
+
+    auto writable(Image& image) -> slop::MutableImageView {
+        return {.pixels = image.bytes.data(), .width = image.width, .height = image.height, .row_pitch = image.pitch, .type = image.type};
+    }
+
+    // The next level of image, in an image with row padding filled with 0xA5.
+    auto next_level(const Image& image, const slop::MipOptions& options, std::size_t extra_pitch = 0) -> Image {
+        Image out{slop::mip_extent(image.width, 1), slop::mip_extent(image.height, 1), image.type, extra_pitch, 0xA5};
+        REQUIRE(slop::downsample(image.view(), writable(out), options) == Status::Ok);
+        return out;
+    }
+
+    // Every pixel of image set to the same bytes.
+    auto flat(u32 w, u32 h, PixelType type, const std::vector<u8>& pixel, std::size_t extra_pitch = 0) -> Image {
+        Image image{w, h, type, extra_pitch, 0xEE};
+        for(u32 y = 0; y < h; ++y) {
+            for(u32 x = 0; x < w; ++x) { std::memcpy(image.pixel(x, y), pixel.data(), pixel.size()); }
+        }
+        return image;
+    }
+
+    template<typename T>
+    auto pixel_of(std::array<T, 4> values) -> std::vector<u8> {
+        std::vector<u8> bytes(sizeof values);
+        std::memcpy(bytes.data(), values.data(), sizeof values);
+        return bytes;
+    }
+
+    // An RGBA32_FLOAT image of 0, with value in channel 0 of one pixel.
+    auto impulse(u32 w, u32 h, u32 x, u32 y, f32 value) -> Image {
+        Image image{w, h, PixelType::RGBA32_FLOAT};
+        std::memcpy(image.pixel(x, y), &value, 4);
+        return image;
+    }
+
+    auto red(const Image& image, u32 x, u32 y) -> f32 {
+        f32 v = 0;
+        std::memcpy(&v, image.pixel(x, y), 4);
+        return v;
+    }
+}
+
+TEST_CASE("mip_extent and mip_count") {
+    static_assert(slop::mip_extent(4096, 1) == 2048 && slop::mip_extent(4096, 12) == 1 && slop::mip_extent(4096, 13) == 1);
+    static_assert(slop::mip_extent(5, 1) == 2 && slop::mip_extent(1, 1) == 1 && slop::mip_extent(7, 40) == 1);
+    static_assert(slop::mip_count(4096, 4096) == 13 && slop::mip_count(4096, 1) == 13 && slop::mip_count(1, 1) == 1);
+    static_assert(slop::mip_count(5, 3) == 3 && slop::mip_count(0, 0) == 0);
+    CHECK(slop::MipOptions{}.filter == slop::MipFilter::Kaiser);
+}
+
+TEST_CASE("downsample: a flat image stays flat, with every filter, edge and option, and padding is neither read nor written") {
+    struct Case {
+        PixelType type;
+        std::vector<u8> pixel;   // any colour
+        std::vector<u8> normal;  // a unit vector in RGB
+    };
+    const std::vector<Case> cases = {
+        {PixelType::RGBA8_UNORM, {180, 90, 40, 200}, {128, 128, 255, 200}},
+        {PixelType::RGBA8_SNORM, {60, static_cast<u8>(-30), 100, 90}, {0, 0, 127, 90}},
+        {PixelType::RGBA16_FLOAT, pixel_of<u16>({0x3600, 0x3C00, 0xB800, 0x3A00}), pixel_of<u16>({0x0000, 0x0000, 0x3C00, 0x3A00})},
+        {PixelType::RGBA32_FLOAT, pixel_of<f32>({0.3f, 0.7f, -0.2f, 0.6f}), pixel_of<f32>({0.0f, 0.0f, 1.0f, 0.6f})},
+    };
+    for(const Case& c : cases) {
+        for(const slop::MipFilter filter : all_filters) {
+            for(const slop::MipEdge edge : {slop::MipEdge::Clamp, slop::MipEdge::Wrap}) {
+                for(int variant = 0; variant < 5; ++variant) {
+                    slop::MipOptions options{.filter = filter, .edge = edge};
+                    bool normal = false;
+                    if(variant == 1) {
+                        if(c.type != PixelType::RGBA8_UNORM) { continue; }
+                        options.srgb = true;
+                    }
+                    if(variant == 2) { options.premultiply_alpha = true; }
+                    if(variant == 3) {
+                        options.normal_map = true;
+                        normal = true;
+                    }
+                    if(variant == 4) { options.alpha_cutoff = 0.5f; }
+                    CAPTURE(static_cast<int>(c.type));
+                    CAPTURE(static_cast<int>(filter));
+                    CAPTURE(static_cast<int>(edge));
+                    CAPTURE(variant);
+                    for(const auto [w, h] : {std::pair{13u, 7u}, {1u, 1u}, {5u, 1u}, {1u, 6u}, {64u, 64u}}) {
+                        const Image image = flat(w, h, c.type, normal ? c.normal : c.pixel, 12);
+                        const Image out = next_level(image, options, 8);
+                        const std::size_t bpp = Image::pixel_bytes(c.type);
+                        for(u32 y = 0; y < out.height; ++y) {
+                            for(u32 x = 0; x < out.width; ++x) {
+                                for(u32 ch = 0; ch < 4; ++ch) {
+                                    if(c.type == PixelType::RGBA32_FLOAT) {
+                                        CHECK(out.value(x, y, ch) == doctest::Approx(image.value(0, 0, ch)).epsilon(1e-6));
+                                    } else {
+                                        CHECK(out.value(x, y, ch) == image.value(0, 0, ch));
+                                    }
+                                }
+                            }
+                            const u8* pad = out.pixel(0, y) + out.width * bpp;
+                            CHECK(std::all_of(pad, pad + 8, [](u8 b) { return b == 0xA5; }));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("downsample: the 2:1 weights of each filter") {
+    // An impulse at column 12 of 24: output column o gets the weight that input column 12 has in it.
+    const Image image = impulse(24, 1, 12, 0, 1.0f);
+    struct Expected {
+        slop::MipFilter filter;
+        std::array<f32, 6> weights;  // output columns 6, 5, 7, 4, 8, 3: distances 0.25, 0.75, 1.25, ... output pixels
+    };
+    for(const Expected& e : {Expected{slop::MipFilter::Kaiser, {0.4431f, 0.1340f, -0.0657f, -0.0339f, 0.0162f, 0.0063f}},
+            Expected{slop::MipFilter::Mitchell, {0.3911f, 0.1280f, -0.0117f, -0.0074f, 0.0f, 0.0f}},
+            Expected{slop::MipFilter::Box, {0.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f}}}) {
+        CAPTURE(static_cast<int>(e.filter));
+        const Image out = next_level(image, {.filter = e.filter});
+        const std::array<u32, 6> columns = {6, 5, 7, 4, 8, 3};
+        for(std::size_t i = 0; i < columns.size(); ++i) { CHECK(static_cast<f64>(red(out, columns[i], 0)) == doctest::Approx(static_cast<f64>(e.weights[i])).epsilon(2e-4)); }
+        f32 sum = 0;
+        for(u32 x = 0; x < out.width; ++x) { sum += red(out, x, 0); }
+        CHECK(static_cast<f64>(sum) == doctest::Approx(0.5).epsilon(1e-5));  // the weights of each output sum to 1, and 2 outputs cover a pixel
+    }
+}
+
+TEST_CASE("downsample: sRGB is filtered in linear light") {
+    // Black and white columns, tiling: half of each output pixel's light. In sRGB that is code 188, not 128.
+    Image image{8, 8, PixelType::RGBA8_UNORM};
+    for(u32 y = 0; y < 8; ++y) {
+        for(u32 x = 0; x < 8; ++x) {
+            const u8 v = x % 2 == 0 ? 0 : 255;
+            std::memcpy(image.pixel(x, y), std::array<u8, 4>{v, v, v, 255}.data(), 4);
+        }
+    }
+    for(const slop::MipFilter filter : all_filters) {
+        const Image srgb = next_level(image, {.filter = filter, .edge = slop::MipEdge::Wrap, .srgb = true});
+        const Image linear = next_level(image, {.filter = filter, .edge = slop::MipEdge::Wrap});
+        CHECK(srgb.value(1, 1, 0) == 188);
+        CHECK(srgb.value(1, 1, 3) == 255);
+        CHECK(linear.value(1, 1, 0) == 128);
+    }
+    // A 1 x 1 image is its own next level: every sRGB code comes back from linear light unchanged.
+    for(u32 v = 0; v < 256; ++v) {
+        Image one{1, 1, PixelType::RGBA8_UNORM};
+        std::memcpy(one.pixel(0, 0), std::array<u8, 4>{static_cast<u8>(v), static_cast<u8>(255 - v), static_cast<u8>(v / 2), 77}.data(), 4);
+        for(const slop::MipFilter filter : all_filters) {
+            const Image out = next_level(one, {.filter = filter, .srgb = true});
+            CHECK(std::memcmp(out.pixel(0, 0), one.pixel(0, 0), 4) == 0);
+        }
+    }
+}
+
+TEST_CASE("downsample: odd sizes keep every column, and Wrap makes a tiling image shift with its input") {
+    // 5 columns to 2 (a ratio of 2.5): the box filter averages columns 0-1 and a half of 2, and 3-4 and the other half.
+    Image odd{5, 1, PixelType::RGBA32_FLOAT};
+    for(u32 x = 0; x < 5; ++x) {
+        const f32 v = static_cast<f32>(x);
+        std::memcpy(odd.pixel(x, 0), &v, 4);
+    }
+    const Image box = next_level(odd, {.filter = slop::MipFilter::Box});
+    CHECK(red(box, 0, 0) == doctest::Approx((0.0 + 1.0 + 0.5 * 2.0) / 2.5));
+    CHECK(red(box, 1, 0) == doctest::Approx((0.5 * 2.0 + 3.0 + 4.0) / 2.5));
+
+    // A random tiling image and the same moved 2 columns and 2 rows: with Wrap, the output moves 1 and 1, bit for bit.
+    constexpr u32 n = 32;
+    Image a{n, n, PixelType::RGBA32_FLOAT};
+    Image b{n, n, PixelType::RGBA32_FLOAT};
+    u32 state = 12345;
+    for(u32 y = 0; y < n; ++y) {
+        for(u32 x = 0; x < n; ++x) {
+            std::array<f32, 4> v;
+            for(f32& c : v) {
+                state = state * 1664525u + 1013904223u;
+                c = static_cast<f32>(state >> 8) / 16777216.0f;
+            }
+            std::memcpy(a.pixel(x, y), v.data(), 16);
+            std::memcpy(b.pixel((x + 2) % n, (y + 2) % n), v.data(), 16);
+        }
+    }
+    for(const slop::MipFilter filter : all_filters) {
+        const Image oa = next_level(a, {.filter = filter, .edge = slop::MipEdge::Wrap});
+        const Image ob = next_level(b, {.filter = filter, .edge = slop::MipEdge::Wrap});
+        bool same = true;
+        for(u32 y = 0; y < n / 2; ++y) {
+            for(u32 x = 0; x < n / 2; ++x) { same = same && std::memcmp(oa.pixel(x, y), ob.pixel((x + 1) % (n / 2), (y + 1) % (n / 2)), 16) == 0; }
+        }
+        CHECK(same);
+    }
+}
+
+TEST_CASE("downsample: every Status") {
+    const Image image = make_ldr(8, 6, PixelType::RGBA8_UNORM);
+    Image out{4, 3, PixelType::RGBA8_UNORM};
+    CHECK(slop::downsample(image.view(), writable(out)) == Status::Ok);
+    CHECK(slop::downsample(image.view(), writable(out), {.srgb = true}) == Status::Ok);
+
+    slop::MutableImageView bad = writable(out);
+    bad.width = 3;
+    CHECK(slop::downsample(image.view(), bad) == Status::InvalidImage);
+    bad = writable(out);
+    bad.height = 6;
+    CHECK(slop::downsample(image.view(), bad) == Status::InvalidImage);
+    bad = writable(out);
+    bad.type = PixelType::RGBA8_SNORM;
+    CHECK(slop::downsample(image.view(), bad) == Status::InvalidImage);
+    bad = writable(out);
+    bad.pixels = nullptr;
+    CHECK(slop::downsample(image.view(), bad) == Status::InvalidImage);
+    bad = writable(out);
+    bad.row_pitch = 15;
+    CHECK(slop::downsample(image.view(), bad) == Status::InvalidImage);
+
+    slop::ImageView in = image.view();
+    in.width = 0;
+    CHECK(slop::downsample(in, writable(out)) == Status::InvalidImage);
+    in = image.view();
+    in.pixels = nullptr;
+    CHECK(slop::downsample(in, writable(out)) == Status::InvalidImage);
+    in = image.view();
+    in.type = static_cast<PixelType>(9);
+    CHECK(slop::downsample(in, writable(out)) == Status::UnsupportedPixelType);
+
+    const Image hdr{8, 6, PixelType::RGBA16_FLOAT};
+    Image hdr_out{4, 3, PixelType::RGBA16_FLOAT};
+    CHECK(slop::downsample(hdr.view(), writable(hdr_out)) == Status::Ok);
+    CHECK(slop::downsample(hdr.view(), writable(hdr_out), {.srgb = true}) == Status::UnsupportedPixelType);
+
+    CHECK(slop::alpha_coverage({}, 0.5f) == 0.0f);
+}
+
+TEST_CASE("downsample: alpha coverage is kept through a chain") {
+    // Foliage-like alpha: blobs of opaque pixels with soft edges, on transparent.
+    constexpr u32 n = 256;
+    Image image{n, n, PixelType::RGBA8_UNORM};
+    for(u32 y = 0; y < n; ++y) {
+        for(u32 x = 0; x < n; ++x) {
+            const f64 v = std::sin(x * 0.21) * std::sin(y * 0.17) + 0.4 * std::sin((x + y) * 0.53);
+            const auto a = static_cast<u8>(std::clamp(v * 400.0 + 40.0, 0.0, 255.0));
+            std::memcpy(image.pixel(x, y), std::array<u8, 4>{90, 160, 60, a}.data(), 4);
+        }
+    }
+    constexpr f32 cutoff = 0.5f;
+    const f32 target = slop::alpha_coverage(image.view(), cutoff);
+    CAPTURE(target);
+    REQUIRE(target > 0.2f);
+    REQUIRE(target < 0.6f);
+
+    for(const slop::MipFilter filter : all_filters) {
+        CAPTURE(static_cast<int>(filter));
+        Image kept = image;
+        Image plain = image;
+        f32 worst_kept = 0;
+        f32 worst_plain = 0;
+        while(kept.width > 16) {
+            kept = next_level(kept, {.filter = filter, .alpha_cutoff = cutoff, .coverage = target});
+            plain = next_level(plain, {.filter = filter});
+            worst_kept = std::max(worst_kept, std::fabs(slop::alpha_coverage(kept.view(), cutoff) - target));
+            worst_plain = std::max(worst_plain, std::fabs(slop::alpha_coverage(plain.view(), cutoff) - target));
+        }
+        CAPTURE(worst_plain);
+        CHECK(worst_kept < 0.015f);  // 16 x 16 is the last level: one pixel is 0.004
+        CHECK(worst_plain > 0.05f);  // without it the coverage drifts: the test means something
+    }
+}
