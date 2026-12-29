@@ -419,8 +419,11 @@ CPU encoder's order, so it gives the bytes of `slop::encode`. Its working memory
 
 ## The decoder
 
-`slop::decode` (`src/decode.cpp`) is scalar for now. BC1–BC5 build the block's palettes (colour, alpha, channels as
-RGBA words) and write each pixel straight into the image. BC6H and BC7 have block functions in `src/decode.hpp`.
+`slop::decode` (`src/decode.cpp`) runs a SIMD kernel (`src/decode_kernel.hpp`) when the CPU has one, and otherwise
+its scalar code, which is also the reference the kernels are tested against. Both give bcdec's bytes.
+
+The scalar decoder: BC1–BC5 build the block's palettes (colour, alpha, channels as RGBA words) and write each pixel
+straight into the image. BC6H and BC7 have block functions in `src/decode.hpp`.
 
 - Arithmetic: bcdec's exact integer formulas, so the output is bcdec's byte for byte. BC1–BC3 colour expands 565 with
   `(q*527+23)>>6` / `(q*259+33)>>6`, and the thirds and halves are bcdec's multiply-shift forms. BC4, BC5 and BC3
@@ -441,3 +444,26 @@ RGBA words) and write each pixel straight into the image. BC6H and BC7 have bloc
   that loop is kept from vectorising and unrolling.
 - `tests/decode_tests.cpp` checks it against bcdec on a million random blocks per format, with every BC6H mode code,
   every BC7 mode and the edge cases forced. slopbench's selftest checks it on the round-trip blocks.
+
+The kernels, one block at a time with its 16 pixels in vector lanes (a row per xmm on SSE4.2, two rows per ymm on AVX2,
+the block in one zmm on AVX-512):
+
+- Built like the encoder's: `src/decode_kernel.hpp` compiled once per instruction set (`src/decode_kernel_<isa>.cpp`),
+  and `decode` uses the one `best_isa()` picks. AVX-VNNI CPUs run the AVX2 kernel and AVX-512 VNNI ones the AVX-512
+  kernel. There is no default kernel: off x86-64, and on x86-64 CPUs without SSE4.2, `decode` runs the scalar code. A
+  block row's whole blocks are one kernel call; an edge block goes through the same kernel into the 4×4 buffer.
+- BC1–BC5: each pixel's index goes to its 32-bit lane (the index bits broadcast, then shifted per lane: `vpsrlvd`, or
+  on SSE4.2 a multiply by a power of two). The palette lookup is `vpermd` on AVX2 and AVX-512, `pshufb` on SSE4.2. The
+  channel palettes (BC4, BC5, BC3 alpha) are worked out 8 entries at once, from the D3D weights.
+- BC7: one function per mode, so every field is at a constant bit position. The index bits are widened to a fixed
+  width per pixel (a 0 bit put back above each anchor's index) and read like BC1's. Each pixel's endpoints come from
+  its subset by a palette lookup, and the interpolation is `pmaddubsw` on the endpoint bytes interleaved with
+  `(64 − w, w)` weight pairs. Rotation is one `pshufb`.
+- BC6H: one function per mode. The header and the endpoints (sign extension, transform, unquantize) are worked out as
+  in the scalar decoder, then each channel runs as 16 lanes of 32 bits (xsimd batches): interpolation, the 31/64 or
+  31/32 scaling, and for RGBA32F the half to float conversion. That conversion is exact and does not depend on the
+  CPU's denormal modes: subnormal halves go through an integer to float conversion.
+- The kernels share no code with the library, only constant tables, which they copy into plain arrays at compile
+  time (they call no `std::array` function at run time). `slop_kernel_objects` checks their objects.
+- `tests/decode_tests.cpp` checks every kernel the CPU has against the scalar decoder, byte for byte, on 65,536 blocks
+  per format and pixel type (the forced cases among them), over an image with partial edge blocks and padded rows.

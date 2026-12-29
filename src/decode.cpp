@@ -479,30 +479,114 @@ namespace slop {
             return fn.template operator()<Format::BC7>();
         }
 
-        // Every block of the image: whole blocks straight into it, edge blocks through a 4 x 4 buffer.
+        // The kernel of isa on count whole blocks (decode_kernel_available(isa) and kernel_decodes(format)).
+        void decode_blocks_with(Isa isa, Format format, PixelType type, const u8* blocks, u32 count, u8* out, usize pitch) {
+            switch(isa) {
+#if SLOP_KERNEL_SSE42
+            case Isa::Sse42: decode::decode_blocks_sse42(format, type, blocks, count, out, pitch); return;
+#endif
+#if SLOP_KERNEL_AVX2
+            case Isa::Avx2:
+            case Isa::AvxVnni: decode::decode_blocks_avx2(format, type, blocks, count, out, pitch); return;  // (no kernel of its own)
+#endif
+#if SLOP_KERNEL_AVX512
+            case Isa::Avx512:
+            case Isa::Avx512Vnni: decode::decode_blocks_avx512(format, type, blocks, count, out, pitch); return;  // (no kernel of its own)
+#endif
+            default: return;
+            }
+        }
+
+        // Every block of the image: whole blocks straight into it, edge blocks through a 4 x 4 buffer. With a kernel,
+        // each block row's whole blocks are one call.
         template<Format F>
-        void decode_image(const u8* block, const MutableImageView& out, usize pitch) {
+        void decode_image(DecodePath path, const u8* block, const MutableImageView& out, usize pitch) {
             constexpr u32 block_bytes = (F == Format::BC1 || F == Format::BC4_UNORM || F == Format::BC4_SNORM) ? 8 : 16;
+            const bool kernel = !path.scalar && kernel_decodes(F);
             const u32 px = pixel_bytes(out.type);
             const u32 columns = blocks_for(out.width);
             const u32 rows = blocks_for(out.height);
+            const u32 whole_columns = out.width / 4;
+            const auto one = [&](const u8* b, u8* dst, usize dst_pitch) {
+                if(kernel) {
+                    decode_blocks_with(path.isa, F, out.type, b, 1, dst, dst_pitch);
+                } else {
+                    decode_one<F>(b, out.type, dst, dst_pitch);
+                }
+            };
             for(u32 by = 0; by < rows; ++by) {
                 const u32 y0 = by * 4;
                 const u32 h = out.height - y0 < 4 ? out.height - y0 : 4;
                 u8* row = static_cast<u8*>(out.pixels) + (static_cast<usize>(y0) * pitch);
-                for(u32 bx = 0; bx < columns; ++bx, block += block_bytes) {
+                u32 bx = 0;
+                if(h == 4 && kernel && whole_columns != 0) {
+                    decode_blocks_with(path.isa, F, out.type, block, whole_columns, row, pitch);
+                    bx = whole_columns;
+                    block += static_cast<usize>(whole_columns) * block_bytes;
+                }
+                for(; bx < columns; ++bx, block += block_bytes) {
                     const u32 x0 = bx * 4;
                     const u32 w = out.width - x0 < 4 ? out.width - x0 : 4;
                     u8* dst = row + (static_cast<usize>(x0) * px);
                     if(w == 4 && h == 4) {
-                        decode_one<F>(block, out.type, dst, pitch);
+                        one(block, dst, pitch);
                         continue;
                     }
                     alignas(16) u8 decoded[16 * 16];  // 16 pixels of up to 16 bytes
-                    decode_one<F>(block, out.type, decoded, 4 * static_cast<usize>(px));
+                    one(block, decoded, 4 * static_cast<usize>(px));
                     for(u32 y = 0; y < h; ++y) { std::memcpy(dst + (static_cast<usize>(y) * pitch), decoded + (y * 4 * px), static_cast<usize>(w) * px); }
                 }
             }
+        }
+    }
+
+    namespace detail {
+        auto kernel_decodes(Format format) -> bool {
+            switch(format) {
+            case Format::BC1:
+            case Format::BC2:
+            case Format::BC3:
+            case Format::BC4_UNORM:
+            case Format::BC4_SNORM:
+            case Format::BC5_UNORM:
+            case Format::BC5_SNORM:
+            case Format::BC6H_UF16:
+            case Format::BC6H_SF16:
+            case Format::BC7: return true;
+            }
+            return false;
+        }
+
+        auto decode_kernel_available(Isa isa) -> bool {
+            switch(isa) {
+            case Isa::Sse42: return SLOP_KERNEL_SSE42 != 0 && isa_available(isa);
+            case Isa::Avx2:
+            case Isa::AvxVnni: return SLOP_KERNEL_AVX2 != 0 && isa_available(isa);
+            case Isa::Avx512:
+            case Isa::Avx512Vnni: return SLOP_KERNEL_AVX512 != 0 && isa_available(isa);
+            case Isa::Default: return false;
+            }
+            return false;
+        }
+
+        auto default_decode_path() -> DecodePath {
+            static const DecodePath path = [] {
+                const Isa isa = best_isa();
+                return decode_kernel_available(isa) ? DecodePath{.scalar = false, .isa = isa} : DecodePath{};
+            }();
+            return path;
+        }
+
+        auto decode_with(DecodePath path, Format format, span<const u8> blocks, const MutableImageView& out) -> Status {
+            if(!valid_format(format)) { return Status::InvalidFormat; }
+            if(static_cast<u32>(out.type) > static_cast<u32>(PixelType::RGBA32_FLOAT)) { return Status::UnsupportedPixelType; }
+            const usize pitch = effective_pitch(out.width, out.row_pitch, out.type);
+            if(out.pixels == nullptr || out.width == 0 || out.height == 0 || pitch == 0) { return Status::InvalidImage; }
+            if(!decodes_to(format, out.type)) { return Status::UnsupportedPixelType; }
+            if(blocks.size() < compressed_size(format, out.width, out.height)) { return Status::InputTooSmall; }
+            if(!path.scalar && !decode_kernel_available(path.isa)) { path = DecodePath{}; }
+            with_format(format, [&]<Format F>() { decode_image<F>(path, blocks.data(), out, pitch); });
+            return Status::Ok;
         }
     }
 
@@ -528,18 +612,16 @@ namespace slop {
         if(block == nullptr) { return Status::InputTooSmall; }
         if(out16 == nullptr) { return Status::InvalidImage; }
         const usize pitch = 4 * static_cast<usize>(pixel_bytes(type));
-        with_format(format, [&]<Format F>() { decode_one<F>(block, type, static_cast<u8*>(out16), pitch); });
+        const DecodePath path = default_decode_path();
+        if(!path.scalar && kernel_decodes(format)) {
+            decode_blocks_with(path.isa, format, type, block, 1, static_cast<u8*>(out16), pitch);
+        } else {
+            with_format(format, [&]<Format F>() { decode_one<F>(block, type, static_cast<u8*>(out16), pitch); });
+        }
         return Status::Ok;
     }
 
     auto decode(Format format, span<const u8> blocks, const MutableImageView& out) noexcept -> Status {
-        if(!valid_format(format)) { return Status::InvalidFormat; }
-        if(static_cast<u32>(out.type) > static_cast<u32>(PixelType::RGBA32_FLOAT)) { return Status::UnsupportedPixelType; }
-        const usize pitch = effective_pitch(out.width, out.row_pitch, out.type);
-        if(out.pixels == nullptr || out.width == 0 || out.height == 0 || pitch == 0) { return Status::InvalidImage; }
-        if(!decodes_to(format, out.type)) { return Status::UnsupportedPixelType; }
-        if(blocks.size() < compressed_size(format, out.width, out.height)) { return Status::InputTooSmall; }
-        with_format(format, [&]<Format F>() { decode_image<F>(blocks.data(), out, pitch); });
-        return Status::Ok;
+        return detail::decode_with(detail::default_decode_path(), format, blocks, out);
     }
 }

@@ -611,7 +611,7 @@ auto main(int argc, char** argv) -> i32 {
             ("skip-metrics", "Comma-separated metrics not to compute, for quick runs: ssim,msssim,blocks,flip,deltae", cxxopts::value<std::string>(), "<list>")
             ("flip-ppd", "FLIP observer pixels per degree (0: FLIP's default, about 67)", cxxopts::value<f32>()->default_value("0"), "<ppd>")
             ("bad-block-db", "A 4x4 block below this PSNR counts toward bad_block_share", cxxopts::value<f64>()->default_value("30"), "<dB>")
-            ("isas", "kernels: comma-separated instruction sets, and scalar for the BC6H and BC7 scalar encoders (default: every available one)", cxxopts::value<std::string>(), "<list>")
+            ("isas", "kernels: comma-separated instruction sets, and scalar for the BC6H and BC7 scalar encoders; decode: scalar, sse4.2, avx2, avx512 (default: every available one)", cxxopts::value<std::string>(), "<list>")
             ("tiers", "kernels: comma-separated tiers (default: all)", cxxopts::value<std::string>(), "<list>")
             ("modes", "kernels: comma-separated block sets: bc1, bc3, bc1a (BC1 with alpha threshold 128 on the alpha images), bc4, bc5, bc3a (BC3's alpha), bc6h, bc6hs (BC6H UF16 / SF16 on the HDR images), bc7, bc7a (BC7 on the images without / with alpha) (default: bc1,bc3)", cxxopts::value<std::string>(), "<list>")
             ("h,help", "Print usage");
@@ -664,6 +664,7 @@ auto main(int argc, char** argv) -> i32 {
                     options.formats.push_back(*format);
                 }
             }
+            if(result.count("isas") > 0) { options.isas = split_list(result["isas"].as<std::string>()); }
             options.min_runs = result["min-runs"].as<u32>();
             options.min_time = result["min-time"].as<f64>();
             options.core = result["core"].as<u32>();

@@ -75,11 +75,13 @@ target_include_directories(slop_bc7_tests SYSTEM PRIVATE "${doctest_SOURCE_DIR}"
 target_compile_definitions(slop_bc7_tests PRIVATE NOMINMAX)
 add_test(NAME slop_bc7_tests COMMAND slop_bc7_tests)
 
-# slop::decode against bcdec, every format bit for bit (BC3's alpha against bcdec's precise BC4 path).
+# slop::decode against bcdec, every format bit for bit (BC3's alpha against bcdec's precise BC4 path), and every
+# decode kernel against the scalar decoder.
 add_executable(slop_decode_tests "decode_tests.cpp")
 set_project_warnings(slop_decode_tests)
 slop_use_cxx26(slop_decode_tests)
-target_link_libraries(slop_decode_tests PRIVATE slop::encoder slop_bcdec)
+target_link_libraries(slop_decode_tests PRIVATE slop_encoder_objects slop_bcdec)
+target_include_directories(slop_decode_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_include_directories(slop_decode_tests SYSTEM PRIVATE "${doctest_SOURCE_DIR}")
 target_compile_definitions(slop_decode_tests PRIVATE NOMINMAX)
 add_test(NAME slop_decode_tests COMMAND slop_decode_tests)

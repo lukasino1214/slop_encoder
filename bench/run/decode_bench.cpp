@@ -5,6 +5,9 @@
 #include <image/image.hpp>
 #include <platform/platform.hpp>
 
+// The library's internal decode paths (src/decode.hpp; this file has src/ on its include path, as kernels.cpp).
+#include "decode.hpp"
+
 namespace slopbench {
     namespace {
         // One encoded image.
@@ -43,9 +46,15 @@ namespace slopbench {
             return times[times.size() / 2];
         }
 
-        auto slop_decode(BcFormat format, const Encoded& e, void* out) -> bool {
+        // A slop decoder: the scalar one or a kernel.
+        struct Column {
+            std::string name;
+            slop::detail::DecodePath path;
+        };
+
+        auto slop_decode(const slop::detail::DecodePath& path, BcFormat format, const Encoded& e, void* out) -> bool {
             const slop::PixelType type = format == BcFormat::BC6H ? slop::PixelType::RGBA32_FLOAT : slop::PixelType::RGBA8_UNORM;
-            return slop::decode(slop_format_of(format), e.blocks, {.pixels = out, .width = e.width, .height = e.height, .type = type}) == slop::Status::Ok;
+            return slop::detail::decode_with(path, slop_format_of(format), e.blocks, {.pixels = out, .width = e.width, .height = e.height, .type = type}) == slop::Status::Ok;
         }
 
         void bcdec_decode(BcFormat format, const Encoded& e, void* out, bool precise_bc3_alpha) {
@@ -117,7 +126,22 @@ namespace slopbench {
             }
         }
 
-        fmt::println("{:<5} {:>6} {:>8} {:>12} {:>12} {:>7}  {}", "fmt", "images", "Mpix", "slop Mpix/s", "bcdec Mpix/s", "ratio", "pixels");
+        // The slop decoders: the scalar one, then the kernel of each instruction set (AVX-VNNI and AVX-512 VNNI CPUs run the
+        // AVX2 and AVX-512 kernels, so those are not columns of their own).
+        using slop::detail::Isa;
+        std::vector<Column> columns;
+        if(wants(options.isas, "scalar")) { columns.push_back({.name = "scalar", .path = {}}); }
+        for(const Isa isa : {Isa::Sse42, Isa::Avx2, Isa::Avx512}) {
+            const std::string name = slop::detail::isa_name(isa);
+            if(slop::detail::decode_kernel_available(isa) && wants(options.isas, name)) { columns.push_back({.name = name, .path = {.scalar = false, .isa = isa}}); }
+        }
+        const slop::detail::DecodePath own = slop::detail::default_decode_path();
+        const std::string own_name = own.scalar ? std::string{"scalar"} : std::string{slop::detail::isa_name(own.isa)};
+        fmt::println("slop::decode runs {} on this CPU; Mpix/s per decoder, ratio = slop::decode / bcdec", own_name);
+
+        fmt::print("{:<5} {:>6} {:>8}", "fmt", "images", "Mpix");
+        for(const Column& c : columns) { fmt::print(" {:>10}", c.name); }
+        fmt::println(" {:>10} {:>7}  {}", "bcdec", "ratio", "pixels");
         bool mismatch = false;
         for(const FormatSet& set : sets) {
             const std::string_view name = format_info(set.format).name;
@@ -129,24 +153,32 @@ namespace slopbench {
             std::vector<u8> a(set.largest * pixel_bytes);
             std::vector<u8> b(set.largest * pixel_bytes);
 
-            // The same pixels, image by image (BC3's alpha from bcdec's precise path).
+            // The same pixels, image by image and decoder by decoder (BC3's alpha from bcdec's precise path).
             bool same = true;
             for(const Encoded& e : set.images) {
                 const usize bytes = s_cast<usize>(e.width) * e.height * pixel_bytes;
-                same = slop_decode(set.format, e, a.data()) && same;
                 bcdec_decode(set.format, e, b.data(), true);
+                for(const Column& c : columns) {
+                    same = slop_decode(c.path, set.format, e, a.data()) && same;
+                    same = same && std::memcmp(a.data(), b.data(), bytes) == 0;
+                }
+                same = slop_decode(own, set.format, e, a.data()) && same;
                 same = same && std::memcmp(a.data(), b.data(), bytes) == 0;
             }
             mismatch = mismatch || !same;
 
-            const f64 slop_seconds = time_runs(set, options, [&](const Encoded& e) { (void)slop_decode(set.format, e, a.data()); });
-            const f64 bcdec_seconds = time_runs(set, options, [&](const Encoded& e) { bcdec_decode(set.format, e, b.data(), false); });
             const f64 mpix = s_cast<f64>(set.pixels) / 1e6;
-            fmt::println("{:<5} {:>6} {:>8.2f} {:>12.1f} {:>12.1f} {:>6.2f}x  {}", name, set.images.size(), mpix, mpix / slop_seconds, mpix / bcdec_seconds,
-                bcdec_seconds / slop_seconds, same ? "same" : "DIFFERENT");
+            fmt::print("{:<5} {:>6} {:>8.2f}", name, set.images.size(), mpix);
+            for(const Column& c : columns) {
+                const f64 seconds = time_runs(set, options, [&](const Encoded& e) { (void)slop_decode(c.path, set.format, e, a.data()); });
+                fmt::print(" {:>10.1f}", mpix / seconds);
+            }
+            const f64 own_seconds = time_runs(set, options, [&](const Encoded& e) { (void)slop_decode(own, set.format, e, a.data()); });
+            const f64 bcdec_seconds = time_runs(set, options, [&](const Encoded& e) { bcdec_decode(set.format, e, b.data(), false); });
+            fmt::println(" {:>10.1f} {:>6.2f}x  {}", mpix / bcdec_seconds, bcdec_seconds / own_seconds, same ? "same" : "DIFFERENT");
         }
         if(mismatch) {
-            fmt::println(stderr, "slop::decode and bcdec gave different pixels");
+            fmt::println(stderr, "slop's decoders and bcdec gave different pixels");
             return 1;
         }
         return 0;

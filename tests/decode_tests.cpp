@@ -1,12 +1,14 @@
 // slop::decode against bcdec, the reference decoder: every format bit for bit on random blocks (reserved BC6H modes and
 // invalid BC7 blocks included) and on the encoder's own blocks, except BC3's alpha, which slop rounds like BC4 (the
 // D3D rule) and is checked against bcdec's precise BC4 path. Then the image-level contract: edges, row pitch, bands and
-// errors.
+// errors. And every SIMD kernel of the CPU (src/decode_kernel.hpp) against the scalar decoder, byte for byte.
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <slop/slop.hpp>
+
+#include "decode.hpp"
 
 // The precise BC4/BC5 path, as cmake/bcdec.cmake builds the implementation.
 #define BCDEC_BC4BC5_PRECISE
@@ -279,6 +281,48 @@ TEST_CASE("images: edges, row pitch and bands") {
                     }
                     CHECK(banded == whole);
                 }
+            }
+        }
+    }
+}
+
+TEST_CASE("every decode kernel gives the scalar decoder's pixels") {
+    using slop::detail::DecodePath;
+    using slop::detail::Isa;
+    std::vector<Isa> isas;
+    for(const Isa isa : slop::detail::all_isas) {
+        if(slop::detail::decode_kernel_available(isa)) { isas.push_back(isa); }
+    }
+    MESSAGE("decode kernels on this CPU: " << isas.size() << ", slop::decode runs "
+            << (slop::detail::default_decode_path().scalar ? std::string{"the scalar decoder"} : std::string{slop::detail::isa_name(slop::detail::default_decode_path().isa)}));
+
+    // 65536 blocks per format, the forced cases of random_block() among them, over an image with partial edge blocks
+    // and padded rows (canary bytes that must stay).
+    constexpr u32 width = (256 * 4) - 1;
+    constexpr u32 height = (256 * 4) - 3;
+    Rng rng;
+    for(const Format format : all_formats) {
+        std::vector<u8> blocks(slop::compressed_size(format, width, height));
+        const u32 count = slop::blocks_for(width) * slop::blocks_for(height);
+        for(u32 n = 0; n < count; ++n) { random_block(format, rng, n, &blocks[usize{n} * block_bytes(format)]); }
+        for(const PixelType type : {natural_type(format), PixelType::RGBA16_FLOAT}) {
+            if(!slop::decodes_to(format, type)) { continue; }
+            const usize pitch = (usize{width} * pixel_size(type)) + 13;
+            std::vector<u8> want(pitch * height, 0xCD);
+            REQUIRE(slop::detail::decode_with(DecodePath{}, format, blocks, {.pixels = want.data(), .width = width, .height = height, .row_pitch = pitch, .type = type}) == Status::Ok);
+            for(const Isa isa : isas) {
+                CAPTURE(name(format));
+                CAPTURE(std::string{slop::detail::isa_name(isa)});
+                CAPTURE(pixel_size(type));
+                std::vector<u8> got(pitch * height, 0xCD);
+                const DecodePath path{.scalar = false, .isa = isa};
+                REQUIRE(slop::detail::decode_with(path, format, blocks, {.pixels = got.data(), .width = width, .height = height, .row_pitch = pitch, .type = type}) == Status::Ok);
+                usize first = got.size();
+                for(usize i = 0; i < got.size() && first == got.size(); ++i) {
+                    if(got[i] != want[i]) { first = i; }
+                }
+                CAPTURE(first);
+                CHECK(first == got.size());
             }
         }
     }

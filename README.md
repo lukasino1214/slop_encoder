@@ -152,7 +152,8 @@ const slop::Status s = slop::decode(slop::Format::BC7, blocks, out);
 - Invalid blocks decode as D3D says: BC7 with a mode byte of 0 to transparent black, the reserved BC6H modes to black.
 - Threads: decode bands whose first row is a multiple of 4, as for `encode` (the header shows how).
 - `blocks` shorter than `compressed_size(format, width, height)` is `Status::InputTooSmall`.
-- This first version is scalar; [docs/performance.md](docs/performance.md#decoding) has its speed against bcdec.
+- It runs SIMD kernels (SSE4.2, AVX2 or AVX-512, picked at run time, the same bytes on each) and is 2–8× as fast as
+  bcdec ([docs/performance.md](docs/performance.md#decoding)). Off x86-64, or without SSE4.2, it runs its scalar code.
 
 ## On NVIDIA GPUs
 
@@ -186,7 +187,7 @@ encoder.encode_async(slop::Format::BC7, device_image, {device_blocks, size}, {.q
   `Status::UnsupportedCpu`; BC6H and BC7 still work, with the same bytes. `cpu_kernel()` says which instruction set
   the encoders run on.
 - The decoder allocates nothing either, and needs no particular CPU.
-- Not done yet: rate-distortion optimisation (RDO), SIMD decoding and file formats (DDS, KTX2).
+- Not done yet: rate-distortion optimisation (RDO), SIMD decoding off x86-64 (NEON) and file formats (DDS, KTX2).
 
 ## Performance
 

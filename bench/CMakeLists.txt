@@ -32,9 +32,9 @@ add_executable(slopbench
     "run/decode_bench.cpp"
     ${SLOP_REFERENCE_SOURCES}
 )
-# slopbench kernels calls the library's internal kernel entry points (src/bc1.hpp, src/bc4.hpp), like
-# slop_kernel_tests.
-set_source_files_properties("run/kernels.cpp" PROPERTIES INCLUDE_DIRECTORIES "${PROJECT_SOURCE_DIR}/src")
+# slopbench kernels and decode call the library's internal kernel entry points (src/bc1.hpp, src/bc4.hpp,
+# src/decode.hpp), like slop_kernel_tests.
+set_source_files_properties("run/kernels.cpp" "run/decode_bench.cpp" PROPERTIES INCLUDE_DIRECTORIES "${PROJECT_SOURCE_DIR}/src")
 target_precompile_headers(slopbench PRIVATE "pch.hpp")
 set_project_warnings(slopbench)
 slop_use_cxx26(slopbench)

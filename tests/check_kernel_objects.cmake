@@ -1,4 +1,4 @@
-# Checks that the kernel objects (BC1-BC3 colour, BC4/BC5 channel, BC6H, BC7, downsample()'s filters) share no code compiled for a newer CPU than
+# Checks that the kernel objects (BC1-BC3 colour, BC4/BC5 channel, BC6H, BC7, downsample()'s filters, the decoder) share no code compiled for a newer CPU than
 # the x86-64 baseline (SSE2).
 #
 # Each kernel (src/bc1_kernel_<isa>.cpp, src/bc4_kernel_<isa>.cpp, src/bc6h_kernel_<isa>.cpp, src/bc7_kernel_<isa>.cpp) is
@@ -36,11 +36,11 @@ set(kernels 0)
 set(failures "")
 foreach(object IN LISTS objects)
     get_filename_component(name "${object}" NAME)
-    if(NOT name MATCHES "^(bc(1|4|6h|7)|mip)_kernel_")
+    if(NOT name MATCHES "^(bc(1|4|6h|7)|mip|decode)_kernel_")
         continue()
     endif()
     math(EXPR kernels "${kernels} + 1")
-    if(name MATCHES "^(bc(1|4|6h|7)|mip)_kernel_default\\.")
+    if(name MATCHES "^(bc(1|4|6h|7)|mip|decode)_kernel_default\\.")
         continue()  # compiled with the library's own flags
     endif()
 
@@ -55,7 +55,7 @@ foreach(object IN LISTS objects)
     foreach(line IN LISTS lines)
         if(line MATCHES "^[0-9a-fA-F ]* [TW] (.+)$")
             set(symbol "${CMAKE_MATCH_1}")
-            if(NOT symbol MATCHES "encode_(color|channel|channel_pair|bc2_alpha|bc6h|bc7)_blocks_|search_chunk_avx2|mip_(vertical|horizontal2)_")
+            if(NOT symbol MATCHES "encode_(color|channel|channel_pair|bc2_alpha|bc6h|bc7)_blocks_|search_chunk_avx2|mip_(vertical|horizontal2)_|decode_blocks_")
                 list(APPEND shared "${symbol}")
             endif()
         endif()

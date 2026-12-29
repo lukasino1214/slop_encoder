@@ -270,24 +270,27 @@ with texbench's results for ANBC, NVTT 3 and Compressonator:
 
 ## Decoding
 
-`slop::decode` (scalar, the first version) against bcdec, one thread, by `slopbench decode`: every image encoded once by
-slop Realtime, then both decoders timed into the same RGBA buffer, medians. Both give the same bytes on every block
-(bcdec's BC3 alpha taken from its precise BC4 path). Measured on the synthetic images only (`tools/make_synthetic.py`),
-on a Ryzen 9 7950X:
+`slop::decode` against bcdec, one thread, by `slopbench decode`: every image encoded once by slop Realtime, then each
+decoder timed into the same RGBA buffer (BC6H to RGBA32F), medians. The columns are slop's scalar decoder, its kernel of
+each instruction set, and bcdec; `slop::decode` runs the AVX-512 kernel on this CPU. Every decoder gives the same bytes
+on every block (bcdec's BC3 alpha taken from its precise BC4 path). Measured on the synthetic images only
+(`tools/make_synthetic.py`), on a Ryzen 9 7950X, in Mpix/s:
 
-| Format | slop Mpix/s | bcdec Mpix/s | slop / bcdec |
-|---|---:|---:|---:|
-| BC1 | 1,979 | 2,053 | 0.96× |
-| BC2 | 1,693 | 1,313 | 1.29× |
-| BC3 | 1,560 | 1,186 | 1.31× |
-| BC4 | 2,698 | 1,937 | 1.39× |
-| BC5 | 1,597 | 1,283 | 1.24× |
-| BC6H | 117 | 169 | 0.69× |
-| BC7 | 268 | 356 | 0.75× |
+| Format | scalar | SSE4.2 | AVX2 | AVX-512 | bcdec | slop::decode / bcdec |
+|---|---:|---:|---:|---:|---:|---:|
+| BC1 | 1,963 | 3,767 | 4,226 | 4,432 | 2,064 | 2.15× |
+| BC2 | 1,473 | 2,629 | 3,745 | 3,613 | 1,317 | 2.74× |
+| BC3 | 1,364 | 2,242 | 2,934 | 2,996 | 1,184 | 2.53× |
+| BC4 | 2,645 | 5,700 | 9,167 | 8,173 | 1,941 | 4.20× |
+| BC5 | 1,462 | 2,920 | 5,363 | 4,731 | 1,285 | 3.68× |
+| BC6H | 112 | 594 | 757 | 714 | 170 | 4.22× |
+| BC7 | 232 | 2,131 | 2,866 | 2,829 | 357 | 7.93× |
 
-- BC1–BC5 write each pixel straight from the block's palettes into the image, with one loop per format.
-- BC6H and BC7 are slower than bcdec because of how they read their bits: a generic reader, and a branch per pixel for
-  anchors and weights. SIMD decoding kernels are next.
+- On this Zen 4 CPU the AVX-512 kernel is about 10% slower than the AVX2 one on BC4 and BC5, its 512-bit permutes and
+  the four 128-bit stores per block costing more than they save.
+- The blocks are slop Realtime's, so the mix of BC6H and BC7 modes is that encoder's; other encoders' blocks may decode
+  at other speeds.
+- `--isas scalar,sse4.2` (or any of `scalar`, `sse4.2`, `avx2`, `avx512`) picks the columns.
 
 ## Test images
 
@@ -326,7 +329,7 @@ python tools/summarize.py results/<run>.csv ../benchmark_texture/result.csv   # 
 & $sb kernels --assets assets_quick --modes bc4,bc5,bc3a   # the BC4/BC5 channel kernels (and BC3's alpha)
 & $sb kernels --assets assets_quick --modes bc6h,bc6hs     # the BC6H kernels (UF16, SF16) and the scalar encoder
 & $sb kernels --assets assets_quick --modes bc7,bc7a       # the BC7 kernels (sources without alpha, with alpha) and the scalar encoder
-& $sb decode --min-time 0.5                  # slop::decode against bcdec: Mpix/s per format, fails if they differ
+& $sb decode --min-time 0.5                  # slop's decoders (scalar and each kernel) against bcdec: Mpix/s per format, fails if they differ
 & $sb gpu                                    # the CUDA encoders (BC1 to BC7), into results/gpu-<timestamp>.csv
 & $sb gpu --formats bc5                      # one of them
 python tools/summarize.py results/gpu-<run>.csv ../benchmark_texture/results/gpu-<run>.csv   # with texbench's GPU results
