@@ -1,16 +1,22 @@
 // Tests of the BC1-BC3 colour kernels (src/bc1_kernel.hpp) and the BC4/BC5 channel kernels (src/bc4_kernel.hpp)
 // through their internal entry points: every instruction set gives the same bytes, a block's bytes depend only on the
 // block, never on the other blocks of the call, their number or its position among them, and the bytes are those of
-// versions 0.3.0 (colour) and 0.4.0 (channel), locked by golden hashes.
+// versions 0.3.0 (colour) and 0.4.0 (channel), locked by golden hashes. And downsample()'s filter kernels (src/mip_kernel.hpp)
+// against their scalar functions.
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include "bc4.hpp"
+#include "mip.hpp"
 #include "channel_blocks.hpp"
 #include "color_blocks.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
+#include <limits>
+#include <utility>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -374,5 +380,71 @@ TEST_CASE("BC2 alpha: the kernels give the scalar encoder's bytes") {
         std::vector<u8> out(static_cast<std::size_t>(count) * 16, 0xCD);
         bc4::encode_bc2_alpha_blocks_with(isa, pixels.data(), count, out.data(), 16);
         CHECK(out == expected);
+    }
+}
+
+namespace {
+    // Random floats in -4..4, with zeros of both signs, infinities and NaNs now and then.
+    auto mip_values(std::size_t n, u32 seed) -> std::vector<float> {
+        std::vector<float> v(n);
+        u32 state = seed;
+        for(float& x : v) {
+            state = state * 1664525u + 1013904223u;
+            const u32 r = state >> 8;
+            x = static_cast<float>(r & 0xFFFFu) / 8192.0f - 4.0f;
+            if(r % 101 == 0) { x = 0.0f; }
+            if(r % 103 == 0) { x = -0.0f; }
+            if(r % 211 == 0) { x = (r & 0x10000u) != 0 ? std::numeric_limits<float>::infinity() : -std::numeric_limits<float>::infinity(); }
+            if(r % 307 == 0) { x = std::numeric_limits<float>::quiet_NaN(); }
+        }
+        return v;
+    }
+
+    // The same bits, or both NaN (which NaN an addition keeps depends on the order of its operands: src/mip.cpp writes
+    // every NaN as one).
+    auto same_floats(const std::vector<float>& a, const std::vector<float>& b) -> bool {
+        if(a.size() != b.size()) { return false; }
+        for(std::size_t i = 0; i < a.size(); ++i) {
+            if(std::isnan(a[i]) && std::isnan(b[i])) { continue; }
+            if(std::memcmp(&a[i], &b[i], sizeof(float)) != 0) { return false; }
+        }
+        return true;
+    }
+}
+
+TEST_CASE("mip kernels: every instruction set gives the scalar values") {
+    constexpr u32 stride = 211;  // odd: the vector loops end on a tail
+    const auto isas = available_isas();
+    for(const u32 count : {1u, 2u, 3u, 7u, 12u, 19u}) {
+        for(const auto [n_even, n_odd] : {std::pair{0u, 0u}, {1u, 0u}, {5u, 5u}, {33u, 32u}, {150u, 149u}, {211u, 210u}}) {
+            CAPTURE(count);
+            CAPTURE(n_even);
+            const std::vector<float> weights = mip_values(count, 3 + count);
+            std::vector<std::vector<float>> rows;
+            std::vector<const float*> row_pointers;
+            for(u32 k = 0; k < count; ++k) { rows.push_back(mip_values(std::size_t{mip::planes} * stride, 100 + k)); }
+            for(const auto& r : rows) { row_pointers.push_back(r.data()); }
+            std::vector<float> reference(std::size_t{mip::planes} * stride, 7.0f);
+            mip::vertical_scalar(row_pointers.data(), weights.data(), count, reference.data(), stride, n_even, n_odd);
+            for(const Isa isa : isas) {
+                INFO("vertical, " << std::string{isa_name(isa)});
+                std::vector<float> out(reference.size(), 7.0f);
+                mip::vertical_with(isa, row_pointers.data(), weights.data(), count, out.data(), stride, n_even, n_odd);
+                CHECK(same_floats(out, reference));
+            }
+
+            // The horizontal pass reads up to (count - 1) / 2 + width - 1 of each half-plane.
+            const u32 width = n_odd + 1 > (count - 1) / 2 ? n_odd + 1 - (count - 1) / 2 : 0;
+            const u32 out_stride = 160;
+            const u32 used = std::min(width, out_stride);
+            std::vector<float> h_reference(std::size_t{4} * out_stride, 7.0f);
+            mip::horizontal2_scalar(rows[0].data(), stride, weights.data(), count, h_reference.data(), out_stride, used);
+            for(const Isa isa : isas) {
+                INFO("horizontal, " << std::string{isa_name(isa)} << ", width " << used);
+                std::vector<float> out(h_reference.size(), 7.0f);
+                mip::horizontal2_with(isa, rows[0].data(), stride, weights.data(), count, out.data(), out_stride, used);
+                CHECK(same_floats(out, h_reference));
+            }
+        }
     }
 }

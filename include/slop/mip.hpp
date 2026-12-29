@@ -12,7 +12,7 @@
 //       level = {.pixels = pixels.data(), .width = w, .height = h};
 //   }
 //
-// As for encode(): noexcept, the calling thread only, no allocation (about 45 KB of stack), and the same bytes for the
+// As for encode(): noexcept, the calling thread only, no allocation (about 160 KB of stack), and the same bytes for the
 // same input and options on every CPU. A filter reads neighbouring rows, so bands of one image cannot be filtered apart:
 // use threads for different images or levels instead.
 
@@ -81,7 +81,8 @@ namespace slop {
 
     // Writes the next mip level of image into out: out must be mip_extent(width, 1) x mip_extent(height, 1), of the same
     // pixel type, and must not overlap image. Any size: an odd one is filtered at its true ratio (5 to 2 pixels), so no
-    // row or column is dropped.
+    // row or column is dropped. A float output that comes out NaN (from a NaN or infinite input) is written as the
+    // positive quiet NaN (0x7E00, 0x7FC00000).
     //
     // Status::InvalidImage: image or out has null pixels, a zero size or a row pitch below one row, or out has the wrong
     // size or pixel type. Status::UnsupportedPixelType: not a PixelType, or srgb with a type other than RGBA8_UNORM.

@@ -1917,3 +1917,70 @@ TEST_CASE("downsample: alpha coverage is kept through a chain") {
         CHECK(worst_plain > 0.05f);  // without it the coverage drifts: the test means something
     }
 }
+
+namespace {
+    // Pixels for the golden hashes: random bytes, or random values in -2..2 for the float types (halves from a few
+    // exponents, so subnormals, zeros of both signs and the odd inf and NaN show up too).
+    auto golden_image(u32 w, u32 h, PixelType type, u32 seed) -> Image {
+        Image image{w, h, type};
+        Lcg rng{seed};
+        for(u32 y = 0; y < h; ++y) {
+            for(u32 x = 0; x < w; ++x) {
+                u8* p = image.pixel(x, y);
+                if(type == PixelType::RGBA8_UNORM || type == PixelType::RGBA8_SNORM) {
+                    for(u32 c = 0; c < 4; ++c) { p[c] = static_cast<u8>(rng.next()); }
+                } else if(type == PixelType::RGBA16_FLOAT) {
+                    for(u32 c = 0; c < 4; ++c) {
+                        const u32 r = rng.next();
+                        u16 bits = static_cast<u16>(r & 0x3FFFu);                     // 0 .. 2, every exponent below 1
+                        if((r >> 16) % 64 == 0) { bits = static_cast<u16>(0x7C00u | (r & 0x3FFu)); }  // inf or NaN
+                        bits = static_cast<u16>(bits | ((r >> 15) & 1u) << 15);
+                        std::memcpy(p + c * 2, &bits, 2);
+                    }
+                } else {
+                    for(u32 c = 0; c < 4; ++c) {
+                        const u32 r = rng.next();
+                        f32 v = (static_cast<f32>(r & 0xFFFFu) / 16384.0f) - 2.0f;
+                        if(r % 97 == 0) { v = std::numeric_limits<f32>::infinity(); }
+                        if(r % 89 == 0) { v = -0.0f; }
+                        std::memcpy(p + c * 4, &v, 4);
+                    }
+                }
+            }
+        }
+        return image;
+    }
+}
+
+TEST_CASE("downsample: the bytes are those of the first, scalar version (golden hashes)") {
+    const std::array<PixelType, 4> types = {PixelType::RGBA8_UNORM, PixelType::RGBA8_SNORM, PixelType::RGBA16_FLOAT, PixelType::RGBA32_FLOAT};
+    // Recorded from the first, scalar version (8977054), with every NaN output since written as the one quiet NaN: the
+    // filter kernels keep every other byte.
+    const std::array<u64, 4> golden = {0x628edc5856a07db6ull, 0x6204be306dd68428ull, 0x678033e67bec787eull, 0x7a6c06774087a178ull};
+    for(std::size_t ti = 0; ti < types.size(); ++ti) {
+        const PixelType type = types[ti];
+        u64 hash = 1469598103934665603ull;
+        u32 seed = 1;
+        for(const auto [w, h] : {std::pair{64u, 64u}, {63u, 37u}, {1u, 9u}, {130u, 1u}, {300u, 20u}}) {
+            const Image image = golden_image(w, h, type, seed++);
+            for(const slop::MipFilter filter : all_filters) {
+                for(const slop::MipEdge edge : {slop::MipEdge::Clamp, slop::MipEdge::Wrap}) {
+                    for(int variant = 0; variant < 5; ++variant) {
+                        if(variant == 1 && type != PixelType::RGBA8_UNORM) { continue; }
+                        const slop::MipOptions options{.filter = filter, .edge = edge, .srgb = variant == 1, .premultiply_alpha = variant == 2,
+                            .normal_map = variant == 3, .alpha_cutoff = variant == 4 ? 0.5f : 0.0f};
+                        const Image out = next_level(image, options);
+                        for(u32 y = 0; y < out.height; ++y) {
+                            const u8* row = out.pixel(0, y);
+                            for(std::size_t i = 0; i < out.width * Image::pixel_bytes(type); ++i) { hash = (hash ^ row[i]) * 1099511628211ull; }
+                        }
+                    }
+                }
+            }
+        }
+        std::array<char, 32> text = {};
+        std::snprintf(text.data(), text.size(), "0x%016llxull", static_cast<unsigned long long>(hash));
+        INFO("pixel type " << static_cast<int>(type) << ": hash " << text.data());
+        CHECK(hash == golden[ti]);
+    }
+}

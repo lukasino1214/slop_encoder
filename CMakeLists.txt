@@ -63,8 +63,11 @@ include(cmake/xsimd.cmake)
 # AVX-VNNI (AVX2 with VEX vpdpwssd and vpdpbusd; BC1-BC3 colour runs its AVX2 kernel there). A CPU without SSE4.2 gets
 # Status::UnsupportedCpu for BC1-BC5, and the scalar encoders of BC6H and BC7. Elsewhere there is one, for the
 # compiler's default instruction set.
-set(SLOP_KERNELS bc1 bc4 bc6h bc7)
-set(SLOP_KERNELS_avxvnni bc4 bc6h bc7)  # the kernels of an instruction set, when not all of them
+set(SLOP_KERNELS bc1 bc4 bc6h bc7 mip)
+# The kernels of an instruction set, when not all of them. BC1-BC3 colour runs AVX2's kernel on AVX-VNNI; downsample()'s
+# filters (src/mip_kernel.hpp, no integer dot products) run AVX2's on AVX-VNNI and AVX-512's on AVX-512 VNNI.
+set(SLOP_KERNELS_avxvnni bc4 bc6h bc7)
+set(SLOP_KERNELS_avx512vnni bc1 bc4 bc6h bc7)
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x64)$")
     set(SLOP_KERNELS_X86 1)
     if(MSVC AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")

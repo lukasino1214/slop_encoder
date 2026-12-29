@@ -121,10 +121,11 @@ slop::downsample(image, next, {.srgb = true});  // a colour texture: filtered in
 
 Which filter: `Kaiser` for colour (albedo), `Box` for masks, roughness and normal maps, `Mitchell` for HDR or where
 Kaiser's slight ringing shows. Odd sizes are filtered at their true ratio (5 to 2 pixels), so no row or column is
-dropped. Like `encode()`, it allocates nothing and gives the same bytes on every CPU. A level runs on one thread: a
-filter reads neighbouring rows, so bands cannot be filtered apart. Run different images or textures on different
-threads instead. A 4096 x 4096 RGBA8 image takes about 0.3 s with Kaiser, 0.2 s with Mitchell and 0.07 s with Box on one
-core of a Ryzen 9 7950X (sRGB adds under 10%).
+dropped. Like `encode()`, it allocates nothing (about 160 KB of stack) and gives the same bytes on every CPU: the
+SSE4.2, AVX2 and AVX-512 kernels do each value's float operations in the scalar order, and a NaN float output is
+written as the positive quiet NaN. A level runs on one thread: a filter reads neighbouring rows, so bands cannot be
+filtered apart. Run different images or textures on different threads instead. A 4096 x 4096 RGBA8 image takes about
+80 ms with Kaiser, 55 ms with Mitchell and 45 ms with Box on one core of a Ryzen 9 7950X (sRGB adds under 10%).
 
 ## On NVIDIA GPUs
 

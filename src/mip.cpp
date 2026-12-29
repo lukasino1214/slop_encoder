@@ -10,6 +10,7 @@
 
 #include "common.hpp"
 #include "half.hpp"
+#include "mip.hpp"
 
 #include <slop/mip.hpp>
 
@@ -71,9 +72,9 @@ namespace slop {
             return 0.0;
         }
 
-        // A level halves each side (mip_extent), so an input pixel is at most 3 output pixels wide (3 to 1): Kaiser reaches
-        // 3 output pixels each way, 9 input pixels, so 19 taps.
-        constexpr u32 max_taps = 24;
+        // A level halves each side (mip_extent), so an output pixel is at most 3 input pixels wide (3 to 1): Kaiser reaches
+        // 3 output pixels each way, 9 input pixels, so at most 19 taps.
+        constexpr u32 max_taps = 20;
 
         // The input pixels one output pixel reads: first (may be outside the image; the edge mode maps it) and weights.
         struct Taps {
@@ -227,6 +228,11 @@ namespace slop {
             return row_pitch >= row ? row_pitch : 0;
         }
 
+        // Which NaN an addition of two NaNs keeps (their signs, payloads) depends on the order of its operands, which the
+        // compiler may swap: every NaN is written as the one quiet NaN, so that the bytes do not depend on the build.
+        [[nodiscard]] auto canonical(f32 v) -> f32 { return std::isnan(v) ? std::bit_cast<f32>(0x7FC00000u) : v; }
+        [[nodiscard]] auto half_of(f32 v) -> u16 { return std::isnan(v) ? u16{0x7E00} : float_to_half(v); }
+
         [[nodiscard]] auto store_unorm8(f32 v) -> u8 { return static_cast<u8>(std::floor((clamp_unit(v, 0.0f) * 255.0f) + 0.5f)); }
         [[nodiscard]] auto store_snorm8(f32 v) -> u8 { return static_cast<u8>(static_cast<i8>(std::floor((clamp_unit(v, -1.0f) * 127.0f) + 0.5f))); }
 
@@ -281,25 +287,68 @@ namespace slop {
                 for(u32 c = 0; c < 4; ++c) { p[c] = store_snorm8(v[c]); }
             } else if constexpr(T == PixelType::RGBA16_FLOAT) {
                 for(u32 c = 0; c < 4; ++c) {
-                    const u16 h = float_to_half(v[c]);
+                    const u16 h = half_of(v[c]);
                     std::memcpy(p + (c * 2), &h, 2);
                 }
             } else {
+                for(u32 c = 0; c < 4; ++c) { v[c] = canonical(v[c]); }
                 std::memcpy(p, v, 16);
             }
         }
 
         // ---- The resampler ---------------------------------------------------------------------------------------
+        //
+        // The image goes in tiles of output columns. Each input row a tile needs is decoded once into a ring of rows
+        // (load: linear light, alpha-weighted, a normal as a vector), in the half-planes of src/mip.hpp: per channel, the
+        // even input columns and the odd ones. For each output row the vertical pass sums its taps' rows (a kernel), and
+        // the horizontal pass makes the tile's output pixels: a kernel when the input is exactly twice the output wide
+        // (every output pixel then has the same weights), otherwise per pixel here. Each value is 0, then + weight *
+        // value for each tap in order, wherever it is computed.
 
-        constexpr u32 tile = 256;                                // output columns per tile
+        constexpr u32 tile = 128;                                 // output columns per tile
         constexpr u32 span_capacity = (tile * 3) + max_taps + 8;  // the input columns a tile reads, at a ratio of up to 3
+        constexpr u32 half_capacity = span_capacity / 2;          // the stride of the half-planes
+        constexpr u32 ring_rows = max_taps;                       // a vertical window has at most max_taps rows
+
+        // The planes of one row (or of the sums): mip::planes half-planes of half_capacity floats.
+        using RowPlanes = std::array<f32, mip::planes * half_capacity>;
+
+        [[nodiscard]] SLOP_INLINE auto plane_at(f32* planes, u32 j, u32 c) -> f32& { return planes[(((c * 2) + (j & 1u)) * half_capacity) + (j >> 1)]; }
+
+        // The two passes on the kernels of the CPU's widest instruction set, or the scalar functions without SSE4.2.
+        struct Passes {
+            bool simd = kernels_available();
+            Isa isa = best_isa();
+
+            void vertical(const f32* const* rows, const f32* weights, u32 count, f32* out, u32 n_even, u32 n_odd) const {
+                if(simd) {
+                    mip::vertical_with(isa, rows, weights, count, out, half_capacity, n_even, n_odd);
+                } else {
+                    mip::vertical_scalar(rows, weights, count, out, half_capacity, n_even, n_odd);
+                }
+            }
+
+            void horizontal2(const f32* in, const f32* weights, u32 count, f32* out, u32 width) const {
+                if(simd) {
+                    mip::horizontal2_with(isa, in, half_capacity, weights, count, out, tile, width);
+                } else {
+                    mip::horizontal2_scalar(in, half_capacity, weights, count, out, tile, width);
+                }
+            }
+        };
 
         template<PixelType T>
         void resample(const u8* src, usize src_pitch, u32 iw, u32 ih, u8* dst, usize dst_pitch, u32 ow, u32 oh, const Config& cfg) {
             constexpr u32 bpp = pixel_bytes(T);
+            const Passes passes;
+            const bool uniform = iw == 2 * ow;  // every output column has the same taps
             std::array<Taps, tile> columns;             // the horizontal taps of the tile's output columns
             std::array<u32, span_capacity> source_x;    // each input column the tile reads, after the edge mode
-            std::array<f32, span_capacity * 4> summed;  // the vertical filter's sums over those columns
+            std::array<RowPlanes, ring_rows> ring;      // decoded rows: input row v in slot v mod ring_rows
+            std::array<i64, ring_rows> ring_row;        // which row each slot holds
+            RowPlanes summed;                           // the vertical pass's sums
+            std::array<f32, 4 * tile> filtered;         // the horizontal kernel's output, per channel
+            std::array<const f32*, max_taps> rows_of;   // the slots of an output row's taps
             for(u32 x0 = 0; x0 < ow; x0 += tile) {
                 const u32 width = std::min(tile, ow - x0);
                 i32 end = 0;
@@ -310,26 +359,43 @@ namespace slop {
                 const i32 base = columns[0].first;
                 const u32 span = std::min(static_cast<u32>(end - base), span_capacity);
                 for(u32 j = 0; j < span; ++j) { source_x[j] = edge_map(static_cast<i64>(base) + j, iw, cfg.edge); }
+                ring_row.fill(std::numeric_limits<i64>::min());
 
                 for(u32 oy = 0; oy < oh; ++oy) {
                     const Taps rows = make_taps(cfg.filter, ih, oh, oy);
-                    std::fill_n(summed.begin(), span * 4, 0.0f);
                     for(u32 k = 0; k < rows.count; ++k) {
-                        const u8* row = src + (edge_map(static_cast<i64>(rows.first) + k, ih, cfg.edge) * src_pitch);
-                        const f32 w = rows.w[k];
-                        for(u32 j = 0; j < span; ++j) {
-                            std::array<f32, 4> px;
-                            load<T>(row + (static_cast<usize>(source_x[j]) * bpp), cfg, px.data());
-                            for(u32 c = 0; c < 4; ++c) { summed[(j * 4) + c] += w * px[c]; }
+                        const i64 v = static_cast<i64>(rows.first) + k;
+                        const auto slot = static_cast<u32>(((v % ring_rows) + ring_rows) % ring_rows);
+                        if(ring_row[slot] != v) {
+                            const u8* row = src + (edge_map(v, ih, cfg.edge) * src_pitch);
+                            f32* planes = ring[slot].data();
+                            for(u32 j = 0; j < span; ++j) {
+                                std::array<f32, 4> px;
+                                load<T>(row + (static_cast<usize>(source_x[j]) * bpp), cfg, px.data());
+                                for(u32 c = 0; c < 4; ++c) { plane_at(planes, j, c) = px[c]; }
+                            }
+                            ring_row[slot] = v;
                         }
+                        rows_of[k] = ring[slot].data();
                     }
+                    passes.vertical(rows_of.data(), rows.w.data(), rows.count, summed.data(), (span + 1) / 2, span / 2);
+
                     u8* out_row = dst + (oy * dst_pitch);
+                    if(uniform) {
+                        // Every column's taps start at 2 t (base is column 0's first), with column 0's weights.
+                        passes.horizontal2(summed.data(), columns[0].w.data(), columns[0].count, filtered.data(), width);
+                        for(u32 t = 0; t < width; ++t) {
+                            std::array<f32, 4> v = {filtered[t], filtered[tile + t], filtered[(2 * tile) + t], filtered[(3 * tile) + t]};
+                            store<T>(out_row + (static_cast<usize>(x0 + t) * bpp), cfg, v.data());
+                        }
+                        continue;
+                    }
                     for(u32 t = 0; t < width; ++t) {
                         const Taps& taps = columns[t];
                         const u32 offset = static_cast<u32>(taps.first - base);
                         std::array<f32, 4> v = {0.0f, 0.0f, 0.0f, 0.0f};
                         for(u32 k = 0; k < taps.count && offset + k < span; ++k) {
-                            for(u32 c = 0; c < 4; ++c) { v[c] += taps.w[k] * summed[((offset + k) * 4) + c]; }
+                            for(u32 c = 0; c < 4; ++c) { v[c] = v[c] + (taps.w[k] * plane_at(summed.data(), offset + k, c)); }
                         }
                         store<T>(out_row + (static_cast<usize>(x0 + t) * bpp), cfg, v.data());
                     }
@@ -363,10 +429,11 @@ namespace slop {
             } else if constexpr(T == PixelType::RGBA8_SNORM) {
                 p[3] = store_snorm8(a);
             } else if constexpr(T == PixelType::RGBA16_FLOAT) {
-                const u16 h = float_to_half(a);
+                const u16 h = half_of(a);
                 std::memcpy(p + 6, &h, 2);
             } else {
-                std::memcpy(p + 12, &a, 4);
+                const f32 v = canonical(a);
+                std::memcpy(p + 12, &v, 4);
             }
         }
 
@@ -510,5 +577,72 @@ namespace slop {
         case PixelType::RGBA32_FLOAT: downsample_typed<PixelType::RGBA32_FLOAT>(image, in_pitch, out, out_pitch, options); break;
         }
         return Status::Ok;
+    }
+}
+
+namespace slop::detail::mip {
+    void vertical_scalar(const f32* const* rows, const f32* weights, u32 count, f32* out, u32 stride, u32 n_even, u32 n_odd) {
+        for(u32 p = 0; p < planes; ++p) {
+            const u32 n = (p & 1u) != 0 ? n_odd : n_even;
+            const u32 offset = p * stride;
+            for(u32 i = 0; i < n; ++i) {
+                f32 a = 0.0f;
+                for(u32 k = 0; k < count; ++k) { a = a + (weights[k] * rows[k][offset + i]); }
+                out[offset + i] = a;
+            }
+        }
+    }
+
+    void horizontal2_scalar(const f32* in, u32 stride, const f32* weights, u32 count, f32* out, u32 out_stride, u32 width) {
+        for(u32 c = 0; c < 4; ++c) {
+            const f32* even = in + (2 * c * stride);
+            const f32* odd = even + stride;
+            for(u32 t = 0; t < width; ++t) {
+                f32 a = 0.0f;
+                for(u32 k = 0; k < count; ++k) { a = a + (weights[k] * ((k & 1u) != 0 ? odd : even)[(k >> 1) + t]); }
+                out[(c * out_stride) + t] = a;
+            }
+        }
+    }
+
+    // The kernel for isa: those this build has (CMakeLists.txt), AvxVnni on AVX2's and Avx512Vnni on AVX-512's.
+#if SLOP_KERNEL_SSE42
+    #define SLOP_MIP_SSE42(name, ...) \
+        if(isa == Isa::Sse42) { return mip_##name##_sse42(__VA_ARGS__); }
+#else
+    #define SLOP_MIP_SSE42(name, ...)
+#endif
+#if SLOP_KERNEL_AVX2
+    #define SLOP_MIP_AVX2(name, ...) \
+        if(isa == Isa::Avx2 || isa == Isa::AvxVnni) { return mip_##name##_avx2(__VA_ARGS__); }
+#else
+    #define SLOP_MIP_AVX2(name, ...)
+#endif
+#if SLOP_KERNEL_AVX512
+    #define SLOP_MIP_AVX512(name, ...) \
+        if(isa == Isa::Avx512 || isa == Isa::Avx512Vnni) { return mip_##name##_avx512(__VA_ARGS__); }
+#else
+    #define SLOP_MIP_AVX512(name, ...)
+#endif
+#if SLOP_KERNEL_DEFAULT
+    #define SLOP_MIP_DEFAULT(name, ...) \
+        if(isa == Isa::Default) { return mip_##name##_default(__VA_ARGS__); }
+#else
+    #define SLOP_MIP_DEFAULT(name, ...)
+#endif
+#define SLOP_MIP_DISPATCH(name, ...)    \
+    SLOP_MIP_SSE42(name, __VA_ARGS__)   \
+    SLOP_MIP_AVX2(name, __VA_ARGS__)    \
+    SLOP_MIP_AVX512(name, __VA_ARGS__)  \
+    SLOP_MIP_DEFAULT(name, __VA_ARGS__) \
+    static_cast<void>(isa);             \
+    name##_scalar(__VA_ARGS__);
+
+    void vertical_with(Isa isa, const f32* const* rows, const f32* weights, u32 count, f32* out, u32 stride, u32 n_even, u32 n_odd) {
+        SLOP_MIP_DISPATCH(vertical, rows, weights, count, out, stride, n_even, n_odd)
+    }
+
+    void horizontal2_with(Isa isa, const f32* in, u32 stride, const f32* weights, u32 count, f32* out, u32 out_stride, u32 width) {
+        SLOP_MIP_DISPATCH(horizontal2, in, stride, weights, count, out, out_stride, width)
     }
 }

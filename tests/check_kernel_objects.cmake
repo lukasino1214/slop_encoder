@@ -1,4 +1,4 @@
-# Checks that the kernel objects (BC1-BC3 colour, BC4/BC5 channel, BC6H, BC7) share no code compiled for a newer CPU than
+# Checks that the kernel objects (BC1-BC3 colour, BC4/BC5 channel, BC6H, BC7, downsample()'s filters) share no code compiled for a newer CPU than
 # the x86-64 baseline (SSE2).
 #
 # Each kernel (src/bc1_kernel_<isa>.cpp, src/bc4_kernel_<isa>.cpp, src/bc6h_kernel_<isa>.cpp, src/bc7_kernel_<isa>.cpp) is
@@ -7,7 +7,7 @@
 # uses it, and the linker keeps one copy for the whole program, whichever it likes. If it keeps the AVX-512 copy, every caller of that function
 # crashes on a CPU without AVX-512, wherever the call is. So every external function an ISA object defines, other than
 # its entry points (encode_color_blocks_<isa>, encode_channel_blocks_<isa>, encode_channel_pair_blocks_<isa>,
-# encode_bc2_alpha_blocks_<isa>, encode_bc6h_blocks_<isa>, encode_bc7_blocks_<isa>, and search_chunk_avx2, which the
+# encode_bc2_alpha_blocks_<isa>, encode_bc6h_blocks_<isa>, encode_bc7_blocks_<isa>, mip_vertical_<isa>, mip_horizontal2_<isa>, and search_chunk_avx2, which the
 # AVX-512 channel kernels call), must use only baseline instructions.
 #
 #   cmake -DNM=<llvm-nm> -DOBJDUMP=<llvm-objdump> "-DOBJECTS=<object>|<object>|..." -P check_kernel_objects.cmake
@@ -36,11 +36,11 @@ set(kernels 0)
 set(failures "")
 foreach(object IN LISTS objects)
     get_filename_component(name "${object}" NAME)
-    if(NOT name MATCHES "^bc(1|4|6h|7)_kernel_")
+    if(NOT name MATCHES "^(bc(1|4|6h|7)|mip)_kernel_")
         continue()
     endif()
     math(EXPR kernels "${kernels} + 1")
-    if(name MATCHES "^bc(1|4|6h|7)_kernel_default\\.")
+    if(name MATCHES "^(bc(1|4|6h|7)|mip)_kernel_default\\.")
         continue()  # compiled with the library's own flags
     endif()
 
@@ -55,7 +55,7 @@ foreach(object IN LISTS objects)
     foreach(line IN LISTS lines)
         if(line MATCHES "^[0-9a-fA-F ]* [TW] (.+)$")
             set(symbol "${CMAKE_MATCH_1}")
-            if(NOT symbol MATCHES "encode_(color|channel|channel_pair|bc2_alpha|bc6h|bc7)_blocks_|search_chunk_avx2")
+            if(NOT symbol MATCHES "encode_(color|channel|channel_pair|bc2_alpha|bc6h|bc7)_blocks_|search_chunk_avx2|mip_(vertical|horizontal2)_")
                 list(APPEND shared "${symbol}")
             endif()
         endif()
