@@ -1,4 +1,4 @@
-// Tests of the CUDA BC4 and BC5 encoder (include/slop/bc45_cuda.hpp): the bytes are those of the CPU encoder, in every
+// Tests of the CUDA BC4 and BC5 encoder (include/slop/gpu.hpp): the bytes are those of the CPU encoder, in every
 // format and at every tier (locked by the CPU kernels' golden hashes too), for blocks of every range of values, for every
 // size, pitch and alignment, and on the host and the device path. The main function is in cuda_tests.cpp.
 
@@ -21,16 +21,16 @@ namespace {
         image.type = is_snorm(format) ? slop::PixelType::RGBA8_SNORM : slop::PixelType::RGBA8_UNORM;
         return image;
     }
-    auto name_of(Format format, Tier tier) -> std::string { return std::string{slop::format_info(format).name} + " " + std::string{slop::tier_name(tier)}; }
+    auto name_of(Format format, Quality tier) -> std::string { return std::string{slop::format_info(format).name} + " " + std::string{slop::to_string(tier)}; }
 
     // Host path against the CPU encoder, in every format and at every tier.
     void check_all(const Image& image) {
-        slop::gpu::Bc45Encoder encoder;
+        slop::gpu::Encoder encoder;
         for(const Format format : formats) {
             const Image typed = with_type(image, format);
-            for(const Tier tier : all_tiers) {
+            for(const Quality tier : all_qualities) {
                 INFO(name_of(format, tier));
-                check_same(gpu_encode(encoder, typed.surface(), {.tier = tier}, format), cpu_encode(typed.surface(), {.tier = tier}, format));
+                check_same(gpu_encode(encoder, typed.view(), {.quality = tier}, format), cpu_encode(typed.view(), {.quality = tier}, format));
             }
         }
     }
@@ -67,7 +67,7 @@ TEST_CASE("BC4 and BC5: the golden hashes of the CPU kernels") {
         blocks[i] = r | (a << 8);
         swapped[i] = a | (r << 8);
     }
-    slop::gpu::Bc45Encoder encoder;
+    slop::gpu::Encoder encoder;
     for(const ChannelConfig& config : all_channel_configs()) {
         const std::string name = describe(config);
         INFO(name);
@@ -75,8 +75,8 @@ TEST_CASE("BC4 and BC5: the golden hashes of the CPU kernels") {
         REQUIRE(found != std::end(channel_golden));
         const Format bc4 = config.snorm ? Format::BC4_SNORM : Format::BC4_UNORM;
         const Format bc5 = config.snorm ? Format::BC5_SNORM : Format::BC5_UNORM;
-        CHECK(hash_of(gpu_encode(encoder, with_type(image_of(config.channel == 0 ? blocks : swapped, 35), bc4).surface(), {.tier = config.tier}, bc4)) == found->hash);
-        const std::vector<u8> both = gpu_encode(encoder, with_type(image_of(blocks, 35), bc5).surface(), {.tier = config.tier}, bc5);
+        CHECK(hash_of(gpu_encode(encoder, with_type(image_of(config.channel == 0 ? blocks : swapped, 35), bc4).view(), {.quality = config.tier}, bc4)) == found->hash);
+        const std::vector<u8> both = gpu_encode(encoder, with_type(image_of(blocks, 35), bc5).view(), {.quality = config.tier}, bc5);
         std::vector<u8> half;
         for(std::size_t i = config.channel == 0 ? 0 : 8; i < both.size(); i += 16) { half.insert(half.end(), &both[i], &both[i] + 8); }
         CHECK(hash_of(half) == found->hash);
@@ -136,17 +136,17 @@ TEST_CASE("BC4 and BC5: every size, pitch and alignment, on the host and the dev
         u32 height;
     };
     const std::vector<u32> blocks = make_channel_blocks(64 * 64, 99);
-    slop::gpu::Bc45Encoder encoder;
+    slop::gpu::Encoder encoder;
     u32 turn = 0;
     for(const Size size : {Size{1, 1}, Size{2, 3}, Size{4, 4}, Size{5, 4}, Size{3, 17}, Size{127, 1}, Size{1, 130}, Size{34, 63}, Size{129, 130}, Size{256, 255}}) {
         for(const u32 padding : {0u, 1u, 4u, 12u, 100u}) {
             for(const Format format : formats) {
                 const std::size_t pitch = static_cast<std::size_t>(size.width) * 4 + padding;
                 const Image image = with_type(image_of(blocks, 64, size.width, size.height, pitch), format);
-                const slop::EncodeOptions options{.tier = all_tiers[turn++ % all_tiers.size()]};
-                INFO(size.width << " x " << size.height << ", pitch " << pitch << ", " << name_of(format, options.tier));
-                const std::vector<u8> cpu = cpu_encode(image.surface(), options, format);
-                check_same(gpu_encode(encoder, image.surface(), options, format), cpu);
+                const slop::EncodeOptions options{.quality = all_qualities[turn++ % all_qualities.size()]};
+                INFO(size.width << " x " << size.height << ", pitch " << pitch << ", " << name_of(format, options.quality));
+                const std::vector<u8> cpu = cpu_encode(image.view(), options, format);
+                check_same(gpu_encode(encoder, image.view(), options, format), cpu);
                 check_same(device_encode(encoder, image, options, 0, 0, format), cpu);
                 check_same(device_encode(encoder, image, options, 4, 8, format), cpu);
                 check_same(device_encode(encoder, image, options, 3, 1, format), cpu);
@@ -155,7 +155,7 @@ TEST_CASE("BC4 and BC5: every size, pitch and alignment, on the host and the dev
         // Rows of a multiple of 16 bytes: the fast loads.
         for(const Format format : formats) {
             const Image image = with_type(image_of(blocks, 64, size.width, size.height, (static_cast<std::size_t>(size.width) * 4 + 31) / 16 * 16), format);
-            check_same(device_encode(encoder, image, {.tier = slop::Tier::High}, 0, 0, format), cpu_encode(image.surface(), {.tier = slop::Tier::High}, format));
+            check_same(device_encode(encoder, image, {.quality = slop::Quality::High}, 0, 0, format), cpu_encode(image.view(), {.quality = slop::Quality::High}, format));
         }
     }
 }
@@ -165,40 +165,40 @@ TEST_CASE("BC4 and BC5: surfaces of more than one run of blocks") {
     // repeats a few blocks, and so must the output.
     const std::vector<u32> blocks = make_channel_blocks(9973, 5);
     const Image once = image_of(blocks, 9973);
-    slop::gpu::Bc45Encoder encoder;
-    const auto check = [&](u32 columns, u32 rows, Format format, Tier tier) {
+    slop::gpu::Encoder encoder;
+    const auto check = [&](u32 columns, u32 rows, Format format, Quality tier) {
         INFO(columns << " x " << rows << " blocks, " << name_of(format, tier));
         const Image image = image_of(blocks, columns, columns * 4, rows * 4);
-        const std::vector<u8> cpu = cpu_encode(once.surface(), {.tier = tier}, format);
+        const std::vector<u8> cpu = cpu_encode(once.view(), {.quality = tier}, format);
         std::vector<u8> expected(static_cast<std::size_t>(columns) * rows * slop::format_info(format).block_bytes);
         for(std::size_t i = 0; i < expected.size(); ++i) { expected[i] = cpu[i % cpu.size()]; }
-        check_same(gpu_encode(encoder, image.surface(), {.tier = tier}, format), expected);
+        check_same(gpu_encode(encoder, image.view(), {.quality = tier}, format), expected);
     };
-    for(const Tier tier : all_tiers) { check(1025, 1125, Format::BC5_UNORM, tier); }
-    check(1025, 1125, Format::BC4_UNORM, Tier::Production);
-    check((1u << 20) + 1001, 2, Format::BC5_UNORM, Tier::High);
+    for(const Quality tier : all_qualities) { check(1025, 1125, Format::BC5_UNORM, tier); }
+    check(1025, 1125, Format::BC4_UNORM, Quality::Production);
+    check((1u << 20) + 1001, 2, Format::BC5_UNORM, Quality::High);
 }
 
 TEST_CASE("BC4 and BC5: the same bytes every time, from one encoder at changing sizes, formats and tiers") {
     const Image large = image_of(make_channel_blocks(128 * 128, 11), 128);
     const Image small = image_of(make_channel_blocks(20, 12), 5);
-    slop::gpu::Bc45Encoder encoder;
-    for(const Tier tier : all_tiers) {
-        const slop::EncodeOptions options{.tier = tier};
-        const std::vector<u8> cpu_small = cpu_encode(small.surface(), options, Format::BC4_UNORM);
-        const std::vector<u8> cpu_large = cpu_encode(large.surface(), options, Format::BC5_UNORM);
+    slop::gpu::Encoder encoder;
+    for(const Quality tier : all_qualities) {
+        const slop::EncodeOptions options{.quality = tier};
+        const std::vector<u8> cpu_small = cpu_encode(small.view(), options, Format::BC4_UNORM);
+        const std::vector<u8> cpu_large = cpu_encode(large.view(), options, Format::BC5_UNORM);
         for(u32 repeat = 0; repeat < 10; ++repeat) {
-            check_same(gpu_encode(encoder, small.surface(), options, Format::BC4_UNORM), cpu_small);
-            check_same(gpu_encode(encoder, large.surface(), options, Format::BC5_UNORM), cpu_large);
+            check_same(gpu_encode(encoder, small.view(), options, Format::BC4_UNORM), cpu_small);
+            check_same(gpu_encode(encoder, large.view(), options, Format::BC5_UNORM), cpu_large);
         }
     }
 
     // Moved from: empty, and usable again.
-    slop::gpu::Bc45Encoder other = std::move(encoder);
-    check_same(gpu_encode(other, large.surface(), {}, Format::BC5_UNORM), cpu_encode(large.surface(), {}, Format::BC5_UNORM));
-    check_same(gpu_encode(encoder, small.surface(), {}, Format::BC5_UNORM), cpu_encode(small.surface(), {}, Format::BC5_UNORM));
+    slop::gpu::Encoder other = std::move(encoder);
+    check_same(gpu_encode(other, large.view(), {}, Format::BC5_UNORM), cpu_encode(large.view(), {}, Format::BC5_UNORM));
+    check_same(gpu_encode(encoder, small.view(), {}, Format::BC5_UNORM), cpu_encode(small.view(), {}, Format::BC5_UNORM));
     other = std::move(encoder);
-    check_same(gpu_encode(other, small.surface(), {}, Format::BC4_UNORM), cpu_encode(small.surface(), {}, Format::BC4_UNORM));
+    check_same(gpu_encode(other, small.view(), {}, Format::BC4_UNORM), cpu_encode(small.view(), {}, Format::BC4_UNORM));
 }
 
 TEST_CASE("BC4 and BC5: work queued on streams") {
@@ -209,48 +209,48 @@ TEST_CASE("BC4 and BC5: work queued on streams") {
     const std::size_t size = slop::compressed_size(Format::BC5_UNORM, image.width, image.height);
     const DeviceBuffer pixels(image.bytes.size());
     REQUIRE(cudaMemcpy(pixels.data, image.bytes.data(), image.bytes.size(), cudaMemcpyHostToDevice) == cudaSuccess);
-    slop::Surface surface = image.surface();
+    slop::ImageView surface = image.view();
     surface.pixels = pixels.data;
-    const DeviceBuffer blocks(size * all_tiers.size() * 2);
-    std::array<slop::gpu::Bc45Encoder, 2> encoders;
+    const DeviceBuffer blocks(size * all_qualities.size() * 2);
+    std::array<slop::gpu::Encoder, 2> encoders;
     std::array<cudaStream_t, 2> streams = {};
     for(u32 s = 0; s < 2; ++s) {
         REQUIRE(cudaStreamCreate(&streams[s]) == cudaSuccess);
-        REQUIRE(encoders[s].reserve(stream_formats[s], image.width, image.height) == slop::Status::Ok);
+        REQUIRE(encoders[s].reserve(stream_formats[s], image.type, image.width, image.height) == slop::Status::Ok);
     }
-    const auto tier_of = [](std::size_t i, u32 s) { return all_tiers[s == 0 ? i : all_tiers.size() - 1 - i]; };
-    for(std::size_t i = 0; i < all_tiers.size(); ++i) {
+    const auto tier_of = [](std::size_t i, u32 s) { return all_qualities[s == 0 ? i : all_qualities.size() - 1 - i]; };
+    for(std::size_t i = 0; i < all_qualities.size(); ++i) {
         for(u32 s = 0; s < 2; ++s) {
-            REQUIRE(encoders[s].encode_device(stream_formats[s], surface, {blocks.bytes() + (i * 2 + s) * size, size}, {.tier = tier_of(i, s)}, streams[s]) == slop::Status::Ok);
+            REQUIRE(encoders[s].encode_async(stream_formats[s], device_view(surface), {blocks.bytes() + (i * 2 + s) * size, size}, {.quality = tier_of(i, s)}, streams[s]) == slop::Status::Ok);
         }
     }
     for(const cudaStream_t stream : streams) {
         REQUIRE(cudaStreamSynchronize(stream) == cudaSuccess);
         REQUIRE(cudaStreamDestroy(stream) == cudaSuccess);
     }
-    for(std::size_t i = 0; i < all_tiers.size(); ++i) {
+    for(std::size_t i = 0; i < all_qualities.size(); ++i) {
         for(u32 s = 0; s < 2; ++s) {
             std::vector<u8> out(slop::compressed_size(stream_formats[s], image.width, image.height));
             REQUIRE(cudaMemcpy(out.data(), blocks.bytes() + (i * 2 + s) * size, out.size(), cudaMemcpyDeviceToHost) == cudaSuccess);
-            check_same(out, cpu_encode(image.surface(), {.tier = tier_of(i, s)}, stream_formats[s]));
+            check_same(out, cpu_encode(image.view(), {.quality = tier_of(i, s)}, stream_formats[s]));
         }
     }
 }
 
 TEST_CASE("BC4 and BC5: bad arguments give the status of slop::encode") {
-    slop::gpu::Bc45Encoder encoder;
+    slop::gpu::Encoder encoder;
     const std::vector<u8> pixels(64 * 64 * 16);
     std::vector<u8> out(64 * 64 * 2, 0xCD);
-    const slop::Surface good{.pixels = pixels.data(), .width = 64, .height = 64};
-    const auto check = [&](Format format, slop::Surface surface, std::size_t out_bytes, slop::Status expected) {
+    const slop::ImageView good{.pixels = pixels.data(), .width = 64, .height = 64};
+    const auto check = [&](Format format, slop::ImageView surface, std::size_t out_bytes, slop::Status expected) {
         const std::span<u8> blocks(out.data(), out_bytes);
         CHECK(slop::encode(format, surface, blocks) == expected);
         CHECK(encoder.encode(format, surface, blocks) == expected);
-        CHECK(encoder.encode_device(format, surface, blocks) == expected);
+        CHECK(encoder.encode_async(format, device_view(surface), device_buffer(blocks)) == expected);
         CHECK(std::all_of(out.begin(), out.end(), [](u8 v) { return v == 0xCD; }));
     };
     const auto changed = [&](auto change) {
-        slop::Surface surface = good;
+        slop::ImageView surface = good;
         change(surface);
         return surface;
     };
@@ -258,32 +258,26 @@ TEST_CASE("BC4 and BC5: bad arguments give the status of slop::encode") {
     using slop::Status;
     for(const Format format : {Format::BC4_UNORM, Format::BC5_UNORM}) {
         const std::size_t bytes = slop::compressed_size(format, 64, 64);
-        check(format, changed([](slop::Surface& s) { s.pixels = nullptr; }), bytes, Status::InvalidSurface);
-        check(format, changed([](slop::Surface& s) { s.width = 0; }), bytes, Status::InvalidSurface);
-        check(format, changed([](slop::Surface& s) { s.height = 0; }), bytes, Status::InvalidSurface);
-        check(format, changed([](slop::Surface& s) { s.row_pitch = 255; }), bytes, Status::InvalidSurface);
+        check(format, changed([](slop::ImageView& s) { s.pixels = nullptr; }), bytes, Status::InvalidImage);
+        check(format, changed([](slop::ImageView& s) { s.width = 0; }), bytes, Status::InvalidImage);
+        check(format, changed([](slop::ImageView& s) { s.height = 0; }), bytes, Status::InvalidImage);
+        check(format, changed([](slop::ImageView& s) { s.row_pitch = 255; }), bytes, Status::InvalidImage);
         check(format, good, bytes - 1, Status::OutputTooSmall);
         check(format, good, 0, Status::OutputTooSmall);
-        check(format, changed([](slop::Surface& s) { s.type = PixelType::RGBA8_SNORM; }), bytes, Status::UnsupportedPixelType);
-        check(format, changed([](slop::Surface& s) { s.type = PixelType::RGBA16_FLOAT; }), bytes, Status::UnsupportedPixelType);
-        check(format, changed([](slop::Surface& s) { s.type = static_cast<PixelType>(77); }), bytes, Status::UnsupportedPixelType);
-        check(format, changed([](slop::Surface& s) { s.width = s.height = 0xFFFFFFFFu; }), bytes, Status::OutputTooSmall);
+        check(format, changed([](slop::ImageView& s) { s.type = PixelType::RGBA8_SNORM; }), bytes, Status::UnsupportedPixelType);
+        check(format, changed([](slop::ImageView& s) { s.type = PixelType::RGBA16_FLOAT; }), bytes, Status::UnsupportedPixelType);
+        check(format, changed([](slop::ImageView& s) { s.type = static_cast<PixelType>(77); }), bytes, Status::UnsupportedPixelType);
+        check(format, changed([](slop::ImageView& s) { s.width = s.height = 0xFFFFFFFFu; }), bytes, Status::OutputTooSmall);
     }
     check(Format::BC4_SNORM, good, 2048, Status::UnsupportedPixelType);
     check(Format::BC5_SNORM, good, 4096, Status::UnsupportedPixelType);
     check(static_cast<Format>(99), good, 4096, Status::InvalidFormat);
-    // Formats of other encoders.
-    for(const Format format : {Format::BC1, Format::BC3, Format::BC6H_UF16, Format::BC7}) {
-        CHECK(encoder.encode(format, good, out) == Status::InvalidFormat);
-        CHECK(encoder.encode_device(format, good, out) == Status::InvalidFormat);
-        CHECK(encoder.reserve(format, 64, 64) == Status::InvalidFormat);
-    }
     CHECK(encoder.last_error() == 0);
 
     // More than the device has: an error, and the encoder still works.
-    CHECK(encoder.reserve(Format::BC5_UNORM, 0, 0) == Status::Ok);
-    CHECK(encoder.reserve(Format::BC5_UNORM, 1u << 20, 1u << 20, Tier::Production, true) == Status::GpuError);
+    CHECK(encoder.reserve(Format::BC5_UNORM, slop::PixelType::RGBA8_UNORM, 0, 0) == Status::Ok);
+    CHECK(encoder.reserve(Format::BC5_UNORM, slop::PixelType::RGBA8_UNORM, 1u << 20, 1u << 20, Quality::Production, true) == Status::GpuError);
     CHECK(encoder.last_error() == cudaErrorMemoryAllocation);
-    CHECK(encoder.reserve(Format::BC5_UNORM, 64, 64, Tier::Production, true) == Status::Ok);
+    CHECK(encoder.reserve(Format::BC5_UNORM, slop::PixelType::RGBA8_UNORM, 64, 64, Quality::Production, true) == Status::Ok);
     check_same(gpu_encode(encoder, good, {}, Format::BC5_UNORM), cpu_encode(good, {}, Format::BC5_UNORM));
 }

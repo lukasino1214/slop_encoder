@@ -25,7 +25,7 @@ namespace slop::detail::bc4::gpu {
     struct Params {
         i32 max_value;  // 255, or 254 for SNORM (values stored as v + 127)
         bool snorm;
-        Tier tier;
+        Quality tier;
     };
 
     // ---- The nearest palette entry ----

@@ -116,7 +116,7 @@ TEST_CASE("the encoder's error is the error of bcdec's decode of its bytes, at e
         const std::vector<Halves> blocks = make_blocks(600, is_signed ? 31u : 30u, is_signed);
         for(const auto& weights : weightings) {
             CAPTURE(weights[0]);
-            for(const Tier tier : all_tiers) {
+            for(const Quality tier : all_qualities) {
                 CAPTURE(static_cast<int>(tier));
                 const Bc6hParams params{.is_signed = is_signed, .tier = tier, .weights = weights};
                 u32 wrong = 0;
@@ -140,7 +140,7 @@ TEST_CASE("the encoder's error is the error of bcdec's decode of its bytes, at e
 TEST_CASE("encode_bc6h_blocks writes what encode_block writes, block by block") {
     for(const bool is_signed : {false, true}) {
         const std::vector<Halves> blocks = make_blocks(64, 41u, is_signed);
-        for(const Tier tier : all_tiers) {
+        for(const Quality tier : all_qualities) {
             const Bc6hParams params{.is_signed = is_signed, .tier = tier};
             std::vector<u16> halves;
             for(const Halves& h : blocks) { halves.insert(halves.end(), h.begin(), h.end()); }
@@ -157,7 +157,7 @@ TEST_CASE("encode_bc6h_blocks writes what encode_block writes, block by block") 
 
 TEST_CASE("a block whose every Realtime candidate loses its deltas to the anchor swap") {
     constexpr Halves h = swap_block;
-    for(const Tier tier : all_tiers) {
+    for(const Quality tier : all_qualities) {
         CAPTURE(static_cast<int>(tier));
         const Bc6hParams params{.is_signed = false, .tier = tier};
         alignas(16) std::array<u8, 16> block{};
@@ -178,7 +178,7 @@ TEST_CASE("flat blocks are exact at every tier") {
             const std::size_t n = values.size();
             for(std::size_t i = 0; i < n; ++i) { values.push_back(-values[i]); }
         }
-        for(const Tier tier : all_tiers) {
+        for(const Quality tier : all_qualities) {
             const Bc6hParams params{.is_signed = is_signed, .tier = tier};
             u32 lossy = 0;
             for(const int v : values) {
@@ -300,7 +300,7 @@ TEST_CASE("BC6H: a block's bytes do not depend on the other blocks of the call")
         const std::vector<u16> halves = flatten(blocks);
         std::vector<Halves> reversed(blocks.rbegin(), blocks.rend());
         const std::vector<u16> reversed_halves = flatten(reversed);
-        for(const Tier tier : all_tiers) {
+        for(const Quality tier : all_qualities) {
             const Bc6hParams params{.is_signed = is_signed, .tier = tier, .weights = {0.6f, 2.1f, 0.3f}};
             std::vector<u8> expected(static_cast<std::size_t>(count) * 16);
             bc6h::encode_blocks_scalar(halves.data(), count, params, expected.data());
@@ -348,7 +348,7 @@ TEST_CASE("BC6H: the special blocks through every kernel") {
         const std::vector<Halves>& list = blocks[is_signed ? 1 : 0];
         const std::vector<u16> halves = flatten(list);
         const auto count = static_cast<u32>(list.size());
-        for(const Tier tier : all_tiers) {
+        for(const Quality tier : all_qualities) {
             const Bc6hParams params{.is_signed = is_signed, .tier = tier};
             std::vector<u8> expected(static_cast<std::size_t>(count) * 16);
             bc6h::encode_blocks_scalar(halves.data(), count, params, expected.data());

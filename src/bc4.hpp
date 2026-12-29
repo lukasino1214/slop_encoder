@@ -30,10 +30,10 @@ namespace slop::detail {
     struct ChannelParams {
         u8 max_value = 255;  // 255: UNORM (and BC3 alpha); 254: SNORM, values stored as v + 127
         bool snorm = false;
-        Tier tier = Tier::Realtime;
+        Quality tier = Quality::Realtime;
     };
 
-    [[nodiscard]] inline auto make_channel_params(Tier tier, bool snorm) -> ChannelParams {
+    [[nodiscard]] inline auto make_channel_params(Quality tier, bool snorm) -> ChannelParams {
         return {.max_value = static_cast<u8>(snorm ? 254 : 255), .snorm = snorm, .tier = tier};
     }
 

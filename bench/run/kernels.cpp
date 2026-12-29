@@ -98,7 +98,7 @@ namespace slopbench {
 
         // The blocks of one HDR image as BC6H's halves, row by row, after padding to whole blocks.
         void append_blocks(const ImageRgbaF32& image, bool is_signed, std::vector<u16>& out) {
-            const slop::Surface surface{.pixels = image.data.data(), .width = image.width, .height = image.height, .row_pitch = 0, .type = slop::PixelType::RGBA32_FLOAT};
+            const slop::ImageView surface{.pixels = image.data.data(), .width = image.width, .height = image.height, .row_pitch = 0, .type = slop::PixelType::RGBA32_FLOAT};
             for(u32 by = 0; by < image.height / 4; ++by) {
                 for(u32 bx = 0; bx < image.width / 4; ++bx) {
                     slop::detail::BlockHalf block{};
@@ -301,8 +301,8 @@ namespace slopbench {
             const bool channel = !set.channels.empty();  // no weighting: one row per tier
             for(const bool perceptual : {false, true}) {
                 if(channel ? perceptual : (perceptual ? !options.perceptual : !options.uniform)) { continue; }
-                for(const slop::Tier tier : slop::all_tiers) {
-                    if(!wants(options.tiers, slop::tier_name(tier))) { continue; }
+                for(const slop::Quality tier : slop::all_qualities) {
+                    if(!wants(options.tiers, slop::to_string(tier))) { continue; }
                     slop::detail::Settings settings;
                     settings.tier = tier;
                     if(perceptual) {
@@ -329,7 +329,7 @@ namespace slopbench {
                         results.push_back(measure(column, job, options));
                     }
                     const std::string_view weighting = channel ? "-" : (perceptual ? "perceptual" : "uniform");
-                    std::string line = fmt::format("{:<5} {:<10} {:<10} {:>7.2f} {:016x}", set.mode, weighting, slop::tier_name(tier), mpix, results.front().hash);
+                    std::string line = fmt::format("{:<5} {:<10} {:<10} {:>7.2f} {:016x}", set.mode, weighting, slop::to_string(tier), mpix, results.front().hash);
                     for(const Measurement& m : results) {
                         if(m.seconds == 0) {
                             line += fmt::format(" {:>10}", "-");

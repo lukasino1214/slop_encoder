@@ -36,7 +36,7 @@ namespace slop::detail {
             // with integers and get the same bits.
             bool integer_weights = false;
             i32 iw[3] = {};  // the weights as integers, when integer_weights
-            Tier tier = Tier::Realtime;
+            Quality tier = Quality::Realtime;
             bool four_color_only = false;
             bool allow_three_color = true;
             u8 alpha_threshold = 0;

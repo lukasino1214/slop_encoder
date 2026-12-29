@@ -3,6 +3,7 @@
 #include "bc6h.hpp"
 #include "bc7.hpp"
 #include "block_io.hpp"
+#include "kernel_isa.hpp"
 
 namespace slop {
     namespace detail {
@@ -11,15 +12,16 @@ namespace slop {
 
         auto make_settings(const EncodeOptions& options) -> Settings {
             Settings s;
-            s.tier = static_cast<u8>(options.tier) > static_cast<u8>(Tier::Production) ? Tier::Production : options.tier;
+            s.tier = static_cast<u8>(options.quality) > static_cast<u8>(Quality::Production) ? Quality::Production : options.quality;
             for(u32 c = 0; c < 4; ++c) {
                 const f32 w = options.channel_weights[c];
                 s.weights.w[c] = (std::isfinite(w) && w > 0.0f) ? w : 0.0f;
                 if(options.metric == ErrorMetric::Perceptual && c < 3) { s.weights.w[c] *= perceptual_rgb[c]; }
             }
-            s.bc1_allow_three_color = options.bc1_allow_three_color;
-            s.bc1_alpha_threshold = options.bc1_alpha_threshold;
-            s.bc7_mode_mask = options.bc7_mode_mask;
+            if(options.ignore_alpha) { s.weights.w[3] = 0.0f; }
+            s.bc1_allow_three_color = options.bc1.allow_three_color;
+            s.bc1_alpha_threshold = options.bc1.alpha_threshold;
+            s.bc7_mode_mask = options.bc7.mode_mask;
             return s;
         }
     }
@@ -44,10 +46,10 @@ namespace slop {
             {.name = "BC7", .block_bytes = 16, .channels = 4, .is_signed = false, .hdr = false},
         }};
 
-        constexpr std::array<const char*, all_tiers.size()> tier_names = {"realtime", "fast", "balanced", "high", "production"};
+        constexpr std::array<const char*, all_qualities.size()> quality_names = {"realtime", "fast", "balanced", "high", "production"};
 
         // Bytes from one row of pixels to the next, or 0 when the surface is unusable.
-        [[nodiscard]] auto effective_pitch(const Surface& surface) -> std::size_t {
+        [[nodiscard]] auto effective_pitch(const ImageView& surface) -> std::size_t {
             const std::size_t row = static_cast<std::size_t>(surface.width) * pixel_bytes(surface.type);
             if(surface.row_pitch == 0) { return row; }
             return surface.row_pitch >= row ? surface.row_pitch : 0;
@@ -68,7 +70,7 @@ namespace slop {
         // run from the same pixels.
         constexpr u32 color_run = 256;
 
-        void encode_color_rows(Format format, const Surface& surface, std::size_t pitch, u32 first_row, u32 rows, u32 columns, const Settings& settings, u8* out) {
+        void encode_color_rows(Format format, const ImageView& surface, std::size_t pitch, u32 first_row, u32 rows, u32 columns, const Settings& settings, u8* out) {
             const bool alpha = format != Format::BC1;
             const std::size_t block_bytes = alpha ? 16 : 8;
             const std::size_t total = static_cast<std::size_t>(rows) * columns;
@@ -97,7 +99,7 @@ namespace slop {
         // one pass, R's block first in each 16 bytes, then G's).
         constexpr u32 channel_run = 256;
 
-        void encode_channel_rows(Format format, const Surface& surface, std::size_t pitch, u32 first_row, u32 rows, u32 columns, const Settings& settings, u8* out) {
+        void encode_channel_rows(Format format, const ImageView& surface, std::size_t pitch, u32 first_row, u32 rows, u32 columns, const Settings& settings, u8* out) {
             const bool snorm = format == Format::BC4_SNORM || format == Format::BC5_SNORM;
             const bool two = format == Format::BC5_UNORM || format == Format::BC5_SNORM;
             const std::size_t block_bytes = two ? 16 : 8;
@@ -128,7 +130,7 @@ namespace slop {
         // BC6H: the same raster order and runs, the blocks' halves staged for one call of the encoder per run.
         constexpr u32 hdr_run = 256;
 
-        void encode_hdr_rows(Format format, const Surface& surface, std::size_t pitch, u32 first_row, u32 rows, u32 columns, const Settings& settings, u8* out) {
+        void encode_hdr_rows(Format format, const ImageView& surface, std::size_t pitch, u32 first_row, u32 rows, u32 columns, const Settings& settings, u8* out) {
             const bool is_signed = format == Format::BC6H_SF16;
             const std::size_t total = static_cast<std::size_t>(rows) * columns;
             const Bc6hParams params{.is_signed = is_signed, .tier = settings.tier, .weights = {settings.weights.w[0], settings.weights.w[1], settings.weights.w[2]}};
@@ -153,7 +155,7 @@ namespace slop {
         // BC7: the same raster order and runs, one call of the encoder per run.
         constexpr u32 bc7_run = 256;
 
-        void encode_bc7_rows(const Surface& surface, std::size_t pitch, u32 first_row, u32 rows, u32 columns, const Settings& settings, u8* out) {
+        void encode_bc7_rows(const ImageView& surface, std::size_t pitch, u32 first_row, u32 rows, u32 columns, const Settings& settings, u8* out) {
             const std::size_t total = static_cast<std::size_t>(rows) * columns;
             const Bc7Params params{.tier = settings.tier,
                 .weights = {settings.weights.w[0], settings.weights.w[1], settings.weights.w[2], settings.weights.w[3]},
@@ -176,23 +178,24 @@ namespace slop {
         }
     }
 
-    auto status_text(Status status) noexcept -> const char* {
+    auto to_string(Status status) noexcept -> const char* {
         switch(status) {
         case Status::Ok: return "ok";
         case Status::InvalidFormat: return "invalid format";
-        case Status::InvalidSurface: return "invalid surface (null pixels, zero size or row pitch below one row)";
+        case Status::InvalidImage: return "invalid image (null pixels, zero size or row pitch below one row)";
         case Status::UnsupportedPixelType: return "the format does not accept this pixel type";
         case Status::OutputTooSmall: return "output too small";
-        case Status::InvalidRange: return "block rows outside the surface";
         case Status::UnsupportedCpu: return "BC1-BC5 need a CPU with SSE4.2";
         case Status::GpuError: return "no usable CUDA device, or a CUDA call failed";
         }
         return "unknown status";
     }
 
-    auto tier_name(Tier tier) noexcept -> const char* {
-        const auto index = static_cast<std::size_t>(tier);
-        return index < tier_names.size() ? tier_names[index] : "";
+    auto to_string(Format format) noexcept -> const char* { return valid(format) ? format_table[static_cast<u32>(format)].name : ""; }
+
+    auto to_string(Quality quality) noexcept -> const char* {
+        const auto index = static_cast<std::size_t>(quality);
+        return index < quality_names.size() ? quality_names[index] : "";
     }
 
     auto format_info(Format format) noexcept -> FormatInfo { return valid(format) ? format_table[static_cast<u32>(format)] : FormatInfo{}; }
@@ -218,43 +221,41 @@ namespace slop {
         return checked_product(blocks_for(width), blocks_for(height), format_table[static_cast<u32>(format)].block_bytes);
     }
 
-    auto encode(Format format, const Surface& surface, std::span<std::uint8_t> out, const EncodeOptions& options) noexcept -> Status {
-        return encode_rows(format, surface, 0, blocks_for(surface.height), out, options);
-    }
-
-    auto encode_rows(Format format, const Surface& surface, std::uint32_t first_block_row, std::uint32_t block_row_count, std::span<std::uint8_t> out,
-        const EncodeOptions& options) noexcept -> Status {
+    auto encode(Format format, const ImageView& image, std::span<std::uint8_t> out, const EncodeOptions& options) noexcept -> Status {
         if(!valid(format)) { return Status::InvalidFormat; }
-        if(static_cast<u32>(surface.type) > static_cast<u32>(PixelType::RGBA32_FLOAT)) { return Status::UnsupportedPixelType; }
-        const std::size_t pitch = effective_pitch(surface);
-        if(surface.pixels == nullptr || surface.width == 0 || surface.height == 0 || pitch == 0) { return Status::InvalidSurface; }
-        if(!accepts(format, surface.type)) { return Status::UnsupportedPixelType; }
-        const u32 rows = blocks_for(surface.height);
-        if(first_block_row > rows || block_row_count > rows - first_block_row) { return Status::InvalidRange; }
-        if(block_row_count == 0) { return Status::Ok; }
-        const u32 block_bytes = format_table[static_cast<u32>(format)].block_bytes;
-        const u32 columns = blocks_for(surface.width);
-        if(out.size() < checked_product(columns, block_row_count, block_bytes)) { return Status::OutputTooSmall; }
+        if(static_cast<u32>(image.type) > static_cast<u32>(PixelType::RGBA32_FLOAT)) { return Status::UnsupportedPixelType; }
+        const std::size_t pitch = effective_pitch(image);
+        if(image.pixels == nullptr || image.width == 0 || image.height == 0 || pitch == 0) { return Status::InvalidImage; }
+        if(!accepts(format, image.type)) { return Status::UnsupportedPixelType; }
+        const u32 rows = blocks_for(image.height);
+        const u32 columns = blocks_for(image.width);
+        if(out.size() < compressed_size(format, image.width, image.height)) { return Status::OutputTooSmall; }
 
         const Settings settings = make_settings(options);
         u8* dst = out.data();
         if(format == Format::BC1 || format == Format::BC2 || format == Format::BC3) {
             if(!kernels_available()) { return Status::UnsupportedCpu; }
-            encode_color_rows(format, surface, pitch, first_block_row, block_row_count, columns, settings, dst);
+            encode_color_rows(format, image, pitch, 0, rows, columns, settings, dst);
             return Status::Ok;
         }
         if(format == Format::BC4_UNORM || format == Format::BC4_SNORM || format == Format::BC5_UNORM || format == Format::BC5_SNORM) {
             if(!kernels_available()) { return Status::UnsupportedCpu; }
-            encode_channel_rows(format, surface, pitch, first_block_row, block_row_count, columns, settings, dst);
+            encode_channel_rows(format, image, pitch, 0, rows, columns, settings, dst);
             return Status::Ok;
         }
         if(format == Format::BC6H_UF16 || format == Format::BC6H_SF16) {
-            encode_hdr_rows(format, surface, pitch, first_block_row, block_row_count, columns, settings, dst);
+            encode_hdr_rows(format, image, pitch, 0, rows, columns, settings, dst);
             return Status::Ok;
         }
-        encode_bc7_rows(surface, pitch, first_block_row, block_row_count, columns, settings, dst);
+        encode_bc7_rows(image, pitch, 0, rows, columns, settings, dst);
         return Status::Ok;
     }
 
-    auto version() noexcept -> const char* { return "0.7.0"; }
+    auto version() noexcept -> const char* { return SLOP_VERSION_STRING; }
+
+    auto cpu_kernel() noexcept -> const char* {
+        if(!kernels_available()) { return "scalar"; }
+        const Isa isa = best_isa();
+        return isa == Isa::Default ? "generic" : isa_name(isa);
+    }
 }

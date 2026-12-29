@@ -213,10 +213,10 @@ namespace slop::detail::bc6h::gpu {
 
     // Balanced's work on shapes, and High's least squares. The steps go through one loop, so that there is one copy of the code
     // they share: it has to fit in the instruction cache.
-    template<bool Signed, bool Weighted, Tier T>
+    template<bool Signed, bool Weighted, Quality T>
     __global__ __maxnreg__(warps12) void two_kernel(Source source, KernelParams params, Work work, u8* out) {
-        constexpr bool high = T != Tier::Balanced;
-        constexpr bool by_rank = T == Tier::Production;
+        constexpr bool high = T != Quality::Balanced;
+        constexpr bool by_rank = T == Quality::Production;
         constexpr u32 tweaks = std::popcount(balanced_tweaks);
         constexpr u32 last = balanced_shapes + tweaks;
         const u32 at = blockIdx.x * blockDim.x + threadIdx.x;
@@ -485,22 +485,22 @@ namespace slop::detail::bc6h::gpu {
         const dim3 group{128};
         const auto groups = [](std::size_t threads) { return dim3{static_cast<u32>((threads + 127) / 128)}; };
         const dim3 blocks = groups(source.blocks);
-        const Tier tier = params.tier;
-        if(tier == Tier::Realtime) {
+        const Quality tier = params.tier;
+        if(tier == Quality::Realtime) {
             front_kernel<Signed, Weighted, 0><<<blocks, group, 0, stream>>>(source, params, work, out);
             return;
         }
-        if(tier == Tier::Fast) {
+        if(tier == Quality::Fast) {
             front_kernel<Signed, Weighted, 1><<<blocks, group, 0, stream>>>(source, params, work, out);
             return;
         }
-        const bool production = tier == Tier::Production;
+        const bool production = tier == Quality::Production;
         auto* front = production ? front_kernel<Signed, Weighted, 3> : front_kernel<Signed, Weighted, 2>;
         front<<<blocks, group, 0, stream>>>(source, params, work, out);
         one_kernel<Signed, Weighted><<<blocks, group, 0, stream>>>(source, params, work, balanced_tweaks1 | 1u);
-        auto* two = production ? two_kernel<Signed, Weighted, Tier::Production> : (tier == Tier::High ? two_kernel<Signed, Weighted, Tier::High> : two_kernel<Signed, Weighted, Tier::Balanced>);
+        auto* two = production ? two_kernel<Signed, Weighted, Quality::Production> : (tier == Quality::High ? two_kernel<Signed, Weighted, Quality::High> : two_kernel<Signed, Weighted, Quality::Balanced>);
         two<<<blocks, group, 0, stream>>>(source, params, work, out);
-        if(tier == Tier::Balanced) { return; }
+        if(tier == Quality::Balanced) { return; }
 
         constexpr u32 warp_slots = 48;
         const dim3 warp{32};

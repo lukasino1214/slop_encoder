@@ -99,11 +99,11 @@ namespace slop::detail::bc1::gpu {
     template<bool Integer, Kind K>
     SLOP_GPU void store_or_list(const Block<Integer, K>& block, const Params& params, const Work& work, u32 b, u8* out) {
         const bool near = block.gated();
-        const bool production = params.tier >= Tier::Production && block.alive();
+        const bool production = params.tier >= Quality::Production && block.alive();
         if(near || production) {
             work.state[b] = save(block.best);
             work.axis[b] = make_float4(block.axis[0], block.axis[1], block.axis[2], 0.0f);
-            if(params.tier >= Tier::Production) { work.winner[b] = ~u64{0}; }
+            if(params.tier >= Quality::Production) { work.winner[b] = ~u64{0}; }
         } else {
             store_colours<K>(out, b, block.store());
         }
@@ -224,8 +224,8 @@ namespace slop::detail::bc1::gpu {
                     block.refine_index(index);
                 }
             }
-            high = Near && params.tier >= Tier::High && block.gated();
-            if(high || params.tier >= Tier::Production) {
+            high = Near && params.tier >= Quality::High && block.gated();
+            if(high || params.tier >= Quality::Production) {
                 work.state[b] = save(block.best);
             } else {
                 store_colours<K>(out, b, block.store());
@@ -372,25 +372,25 @@ namespace slop::detail::bc1::gpu {
     // ---- On the host ----
 
     // Work's arrays for n blocks: those the front pass writes, and those only the later passes use.
-    inline void place_front(Arena& arena, Tier tier, std::size_t n, Work& work) {
-        if(tier < Tier::Balanced) { return; }
+    inline void place_front(Arena& arena, Quality tier, std::size_t n, Work& work) {
+        if(tier < Quality::Balanced) { return; }
         arena.place(work.header, 1);
         arena.place(work.state, n);
         arena.place(work.axis, n);
         arena.place(work.near_list, n);
-        if(tier >= Tier::Production) {
+        if(tier >= Quality::Production) {
             arena.place(work.production_list, n);
             arena.place(work.winner, n);
         }
     }
-    inline void place_later(Arena& arena, Tier tier, std::size_t n, Kind kind, Work& work) {
-        if(tier < Tier::Balanced) { return; }
+    inline void place_later(Arena& arena, Quality tier, std::size_t n, Kind kind, Work& work) {
+        if(tier < Quality::Balanced) { return; }
         arena.place(work.found, n);
-        if(tier >= Tier::High) {
+        if(tier >= Quality::High) {
             arena.place(work.along, n);
             arena.place(work.high_list, n);
         }
-        if(tier >= Tier::Production) { arena.place(work.candidates, n * candidates_per_block(kind)); }
+        if(tier >= Quality::Production) { arena.place(work.candidates, n * candidates_per_block(kind)); }
     }
 
     // The options for the kernels; half: of a colour half, whatever BC1's own options are.
@@ -421,13 +421,13 @@ namespace slop::detail::bc1::gpu {
         const dim3 warp{32};
         const dim3 warps{std::min((blocks + 31) / 32, warp_slots(processors))};
 
-        const Tier tier = params.tier;
+        const Quality tier = params.tier;
         near_scan_kernel<K><<<warps, warp, 0, stream>>>(source, params, work);
         refine_kernel<Integer, K, true><<<thread_groups(blocks), group, 0, stream>>>(source, params, work, out);
-        if(tier == Tier::Balanced) { return; }
+        if(tier == Quality::Balanced) { return; }
         high_scan_kernel<K><<<warps, warp, 0, stream>>>(source, params, work);
         refine_kernel<Integer, K, false><<<thread_groups(blocks), group, 0, stream>>>(source, params, work, out);
-        if(tier == Tier::High) { return; }
+        if(tier == Quality::High) { return; }
         production_scan_kernel<K><<<warps, warp, 0, stream>>>(source, params, work);
         candidate_kernel<Integer, K><<<thread_groups(static_cast<std::size_t>(blocks) * candidates_per_block(K)), group, 0, stream>>>(source, params, work);
         climb_kernel<Integer, K><<<thread_groups(blocks), group, 0, stream>>>(source, params, work, out);

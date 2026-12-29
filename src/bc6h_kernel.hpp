@@ -2287,13 +2287,13 @@ namespace slop::detail::bc6h {
             }
 
             // Every stage after Realtime up to the tier's, for the lanes not finished yet.
-            void run_after_realtime(Tier tier) {
+            void run_after_realtime(Quality tier) {
                 fast(~done);
-                if(tier < Tier::Balanced || xsimd::all(done)) { return; }
+                if(tier < Quality::Balanced || xsimd::all(done)) { return; }
                 balanced(~done);
-                if(tier < Tier::High || xsimd::all(done)) { return; }
+                if(tier < Quality::High || xsimd::all(done)) { return; }
                 high(~done);
-                if(tier < Tier::Production || xsimd::all(done)) { return; }
+                if(tier < Quality::Production || xsimd::all(done)) { return; }
                 production(~done);
             }
 
@@ -2429,19 +2429,19 @@ namespace slop::detail::bc6h {
             for(u32 g = 0; g < n; g += W) {
                 Lanes lanes{params, halves, ids + g, lanes_at(n, g)};
                 lanes.realtime();
-                if(params.tier == Tier::Realtime) {
+                if(params.tier == Quality::Realtime) {
                     lanes.store(out);
                 } else {
                     lanes.save(state);
                 }
             }
-            if(params.tier == Tier::Realtime) { return; }
+            if(params.tier == Quality::Realtime) { return; }
             // The blocks that go on, packed into the lanes: at Fast, those above Fast's gate; from Balanced on, those not
             // finished. The others store what Realtime found.
             u32 count = 0;
             for(u32 g = 0; g < n; ++g) {
                 const u32 b = ids[g];  // in the order of Realtime's pass (count <= g)
-                const bool more = params.tier == Tier::Fast ? state.error[b] > fast_gate * 48.0f : state.error[b] != 0.0f;
+                const bool more = params.tier == Quality::Fast ? state.error[b] > fast_gate * 48.0f : state.error[b] != 0.0f;
                 if(more) {
                     ids[count++] = b;
                 } else {

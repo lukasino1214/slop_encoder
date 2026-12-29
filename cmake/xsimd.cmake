@@ -1,5 +1,5 @@
 # xsimd (BSD-3-Clause, header-only): the SIMD layer of the BC1-BC3 colour encoder, and the library's only dependency.
-# It stays private: <slop/bc.hpp> does not include it, and linking slop::coder adds nothing to a consumer's include
+# It stays private: <slop/slop.hpp> does not include it, and linking slop::encoder adds nothing to a consumer's include
 # path. Only the headers are used, through slop_xsimd, so xsimd's own CMake project (tests, install) never runs.
 include(${CMAKE_CURRENT_LIST_DIR}/CPM.cmake)
 

@@ -1,6 +1,4 @@
-// The BC4 and BC5 encoder on CUDA (include/slop/bc45_cuda.hpp): the host's side. The kernels are in bc4_passes.cuh.
-
-#include <slop/bc45_cuda.hpp>
+// The BC4 and BC5 encoder on CUDA (Context::reserve_bc45 and Context::encode_bc45, context.hpp): the host's side. The kernels are in bc4_passes.cuh.
 
 #include "bc4_passes.cuh"
 
@@ -16,7 +14,7 @@ namespace slop::gpu {
         }
 
         // The scratch memory for n channels of blocks: Work's arrays from base (null: only the size).
-        [[nodiscard]] auto lay_out(Tier tier, std::size_t n, u8* base, Work& work) -> std::size_t {
+        [[nodiscard]] auto lay_out(Quality tier, std::size_t n, u8* base, Work& work) -> std::size_t {
             Arena arena{base};
             place(arena, tier, n, work);
             return arena.bytes;
@@ -27,9 +25,9 @@ namespace slop::gpu {
             const dim3 groups = thread_groups(source.blocks);
             const dim3 group{thread_group};
             const Regions first = regions_of(0);
-            if(params.tier == Tier::Realtime) {
+            if(params.tier == Quality::Realtime) {
                 front_kernel<Layout, 0><<<groups, group, 0, stream>>>(source, params, work, first, out);
-            } else if(params.tier == Tier::Fast) {
+            } else if(params.tier == Quality::Fast) {
                 front_kernel<Layout, 1><<<groups, group, 0, stream>>>(source, params, work, first, out);
             } else {
                 front_kernel<Layout, 2><<<groups, group, 0, stream>>>(source, params, work, first, out);
@@ -38,16 +36,16 @@ namespace slop::gpu {
         }
     }
 
-    auto Bc45Encoder::reserve(Format format, std::uint32_t width, std::uint32_t height, Tier tier, bool host) noexcept -> Status {
+    auto Context::reserve_bc45(Format format, std::uint32_t width, std::uint32_t height, Quality tier) noexcept -> Status {
         if(!valid(format)) { return Status::InvalidFormat; }
         const u64 blocks = block_count(width, height);
         if(blocks == 0) { return Status::Ok; }
         Work work{};
         const std::size_t bytes = lay_out(tier, run_length(blocks) * channels_of(format), nullptr, work);
-        return grow(scratch_, bytes) && (!host || reserve_host(format, PixelType::RGBA8_UNORM, width, height)) ? Status::Ok : Status::GpuError;
+        return grow(scratch_, bytes) ? Status::Ok : Status::GpuError;
     }
 
-    auto Bc45Encoder::encode_device(Format format, const Surface& surface, std::span<std::uint8_t> out, const EncodeOptions& options, CUstream_st* stream) noexcept -> Status {
+    auto Context::encode_bc45(Format format, const ImageView& surface, std::span<std::uint8_t> out, const EncodeOptions& options, CUstream_st* stream) noexcept -> Status {
         if(!valid(format)) { return Status::InvalidFormat; }
         if(const Status s = check(format, surface, out.size()); s != Status::Ok) { return s; }
         if(!find_processors()) { return Status::GpuError; }
@@ -74,15 +72,5 @@ namespace slop::gpu {
             if(failed(cudaGetLastError())) { return Status::GpuError; }
         }
         return Status::Ok;
-    }
-
-    auto Bc45Encoder::encode(Format format, const Surface& surface, std::span<std::uint8_t> out, const EncodeOptions& options) noexcept -> Status {
-        if(!valid(format)) { return Status::InvalidFormat; }
-        if(const Status s = check(format, surface, out.size()); s != Status::Ok) { return s; }
-        Surface device;
-        std::span<std::uint8_t> blocks;
-        Status status = upload(format, surface, device, blocks);
-        if(status == Status::Ok) { status = encode_device(format, device, blocks, options, stream_); }
-        return download(blocks, out, status);
     }
 }

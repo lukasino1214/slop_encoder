@@ -227,13 +227,13 @@ namespace slop::detail::bc4::gpu {
     // ---- On the host ----
 
     // Work's arrays for n channels of blocks.
-    inline void place(Arena& arena, Tier tier, std::size_t n, Work& work) {
-        if(tier < Tier::Balanced) { return; }
+    inline void place(Arena& arena, Quality tier, std::size_t n, Work& work) {
+        if(tier < Quality::Balanced) { return; }
         arena.place(work.header, 1);
         arena.place(work.id, n);
         arena.place(work.values, n);
         arena.place(work.state, n);
-        arena.place(work.jobs, tier == Tier::Balanced ? n : 2 * n);
+        arena.place(work.jobs, tier == Quality::Balanced ? n : 2 * n);
         arena.place(work.slow, n);
     }
 
@@ -246,7 +246,7 @@ namespace slop::detail::bc4::gpu {
         const dim3 warp{32};
         const auto warps = [&](u32 jobs) { return dim3{std::min(jobs, warp_slots(processors))}; };
         const auto refine = [&](auto* kernel, u32 stage) { kernel<<<thread_groups(entries), group, 0, stream>>>(source, params, work, stage, entries, regions_of(std::min(stage + 1, 2u)), out); };
-        const u32 stages = params.tier == Tier::Balanced ? 1 : (params.tier == Tier::High ? 2 : 3);
+        const u32 stages = params.tier == Quality::Balanced ? 1 : (params.tier == Quality::High ? 2 : 3);
         for(u32 stage = 0; stage < stages; ++stage) {
             const bool last = stage + 1 == stages;
             if(stage == 0) {

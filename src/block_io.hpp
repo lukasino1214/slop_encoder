@@ -1,6 +1,6 @@
 #pragma once
 
-// Reads one 4x4 block out of a Surface. Pixels past the right or bottom edge repeat the last column or row.
+// Reads one 4x4 block out of an ImageView. Pixels past the right or bottom edge repeat the last column or row.
 
 #include "common.hpp"
 #include "half.hpp"
@@ -13,7 +13,7 @@ namespace slop::detail {
         bool interior = false;  // the whole block lies inside the surface
     };
 
-    [[nodiscard]] inline auto block_address(const Surface& s, std::size_t pitch, u32 bx, u32 by, u32 bytes_per_pixel) -> BlockAddress {
+    [[nodiscard]] inline auto block_address(const ImageView& s, std::size_t pitch, u32 bx, u32 by, u32 bytes_per_pixel) -> BlockAddress {
         BlockAddress a;
         const u32 x0 = bx * 4;
         const u32 y0 = by * 4;
@@ -31,7 +31,7 @@ namespace slop::detail {
         std::array<const u8*, 4> row = {};
         u32 width = 0;
 
-        BlockRowWords(const Surface& s, std::size_t pitch, u32 by) : width(s.width) {
+        BlockRowWords(const ImageView& s, std::size_t pitch, u32 by) : width(s.width) {
             for(u32 i = 0; i < 4; ++i) { row[i] = static_cast<const u8*>(s.pixels) + (static_cast<std::size_t>(std::min(by * 4 + i, s.height - 1)) * pitch); }
         }
 
@@ -51,7 +51,7 @@ namespace slop::detail {
     };
 
     // RGB of a float block as half floats (raw bits), made representable in the target format (sanitize_half).
-    inline void load_block_half(const Surface& s, std::size_t pitch, u32 bx, u32 by, bool is_signed, BlockHalf& out) {
+    inline void load_block_half(const ImageView& s, std::size_t pitch, u32 bx, u32 by, bool is_signed, BlockHalf& out) {
         const auto* base = static_cast<const u8*>(s.pixels);
         const u32 bpp = pixel_bytes(s.type);
         const BlockAddress a = block_address(s, pitch, bx, by, bpp);

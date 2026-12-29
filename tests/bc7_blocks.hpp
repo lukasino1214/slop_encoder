@@ -11,7 +11,7 @@
 #include <cstdio>
 
 namespace slop_test::rgba_blocks {
-    using slop_test::all_tiers;
+    using slop_test::all_qualities;
     using slop_test::hash_of;
     using slop_test::Lcg;
     using slop_test::rgba;
@@ -106,24 +106,24 @@ namespace slop_test::rgba_blocks {
     }};
 
     struct GoldenConfig {
-        Tier tier;
+        Quality tier;
         const Weighting* weighting;
         u8 mask;
         [[nodiscard]] auto name() const -> std::string {
             char m[8];
             std::snprintf(m, sizeof m, "%02x", static_cast<unsigned>(mask));
-            return std::string{slop::tier_name(tier)} + " " + weighting->name + " m" + m;
+            return std::string{slop::to_string(tier)} + " " + weighting->name + " m" + m;
         }
         [[nodiscard]] auto params() const -> Bc7Params { return {.tier = tier, .weights = weighting->w, .mode_mask = mask}; }
     };
 
     inline auto golden_configs() -> std::vector<GoldenConfig> {
         std::vector<GoldenConfig> configs;
-        for(const Tier tier : all_tiers) {
+        for(const Quality tier : all_qualities) {
             for(const Weighting& w : golden_weightings) { configs.push_back({tier, &w, 0xFF}); }
         }
         for(const u8 mask : {u8{0x40}, u8{0x0F}, u8{0xB0}}) {
-            for(const Tier tier : {Tier::Realtime, Tier::Balanced, Tier::Production}) {
+            for(const Quality tier : {Quality::Realtime, Quality::Balanced, Quality::Production}) {
                 for(const u32 w : {0u, 1u}) { configs.push_back({tier, &golden_weightings[w], mask}); }
             }
         }

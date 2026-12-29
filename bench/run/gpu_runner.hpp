@@ -3,9 +3,9 @@
 #include <run/runner.hpp>
 
 namespace slopbench {
-    // `slopbench gpu`: the CUDA encoders (include/slop/bc1_cuda.hpp, bc23_cuda.hpp, bc45_cuda.hpp, bc6h_cuda.hpp, bc7_cuda.hpp) on the
-    // corpus images of their formats, timed the way texbench times NVTT 3 on the GPU, so the rows of both can be compared
-    // (tools/summarize.py merges their CSVs). Only in builds with SLOP_CUDA.
+    // `slopbench gpu`: the CUDA encoder (include/slop/gpu.hpp) on the corpus images of each format, timed the way texbench
+    // times NVTT 3 on the GPU, so the rows of both can be compared (tools/summarize.py merges their CSVs). Only in builds
+    // with SLOP_CUDA.
 
     // Untimed encodes before each timed loop: allocations, the CUDA context and the GPU clocks ramping up.
     inline constexpr u32 gpu_warmup_encodes = 3;

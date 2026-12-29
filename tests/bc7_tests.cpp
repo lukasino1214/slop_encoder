@@ -23,7 +23,7 @@
 namespace {
     using namespace slop::detail;
     using namespace slop_test::rgba_blocks;
-    using slop::Tier;
+    using slop::Quality;
     using f64 = double;
 
     auto bcdec_decode(const u8* block) -> std::array<u8, 64> {
@@ -197,7 +197,7 @@ TEST_CASE("BC7: the exact judge's bounds hold: weights summing to 16 and blocks 
     const std::vector<u32> pixels = flatten(blocks);
     const auto count = static_cast<u32>(blocks.size());
     for(const std::array<f32, 4>& weights : {std::array<f32, 4>{5, 6, 4, 1}, std::array<f32, 4>{16, 0, 0, 0}, std::array<f32, 4>{0, 0, 0, 16}}) {
-        for(const Tier tier : all_tiers) {
+        for(const Quality tier : all_qualities) {
             const Bc7Params params{.tier = tier, .weights = weights};
             std::vector<u8> expected(static_cast<std::size_t>(count) * 16);
             bc7::encode_blocks_scalar(pixels.data(), count, params, expected.data());
@@ -207,7 +207,7 @@ TEST_CASE("BC7: the exact judge's bounds hold: weights summing to 16 and blocks 
                 u32 differing = 0;
                 for(u32 b = 0; b < count; ++b) { differing += std::equal(out.begin() + (b * 16), out.begin() + (b * 16) + 16, expected.begin() + (b * 16)) ? 0u : 1u; }
                 CAPTURE(encode.name);
-                CAPTURE(slop::tier_name(tier));
+                CAPTURE(slop::to_string(tier));
                 CAPTURE(weights[0]);
                 CAPTURE(weights[3]);
                 CHECK(differing == 0);
@@ -222,14 +222,14 @@ TEST_CASE("BC7: a block's bytes do not depend on the other blocks of the call") 
     const std::vector<u32> pixels = flatten(blocks);
     const std::vector<Pixels> reversed(blocks.rbegin(), blocks.rend());
     const std::vector<u32> reversed_pixels = flatten(reversed);
-    for(const Tier tier : all_tiers) {
+    for(const Quality tier : all_qualities) {
         for(const auto& weights : {uniform, perceptual}) {
             const Bc7Params params{.tier = tier, .weights = weights};
             std::vector<u8> expected(static_cast<std::size_t>(count) * 16);
             bc7::encode_blocks_scalar(pixels.data(), count, params, expected.data());
             for(const Encoder& encode : kernels()) {
                 CAPTURE(encode.name);
-                const std::string tier_text{slop::tier_name(tier)};
+                const std::string tier_text{slop::to_string(tier)};
                 CAPTURE(tier_text);
                 // Calls of 1 to 17 blocks.
                 std::vector<u8> out(static_cast<std::size_t>(count) * 16);
@@ -267,8 +267,8 @@ TEST_CASE("BC7: weights out of range are those of usable_weight, in every encode
             std::array<f32, 4>{bc7::max_weight, 1, bc7::max_weight, bc7::max_weight}}) {
         std::array<f32, 4> usable{};
         for(u32 c = 0; c < 4; ++c) { usable[c] = bc7::usable_weight(weights[c]); }
-        for(const Tier tier : all_tiers) {
-            const std::string tier_text{slop::tier_name(tier)};
+        for(const Quality tier : all_qualities) {
+            const std::string tier_text{slop::to_string(tier)};
             CAPTURE(tier_text);
             CAPTURE(weights[0]);
             CAPTURE(weights[1]);
@@ -373,7 +373,7 @@ TEST_CASE("BC7: the one-colour tables decode each byte within their miss, the ne
 TEST_CASE("BC7: the error the encoder judged is the error of bcdec's decode, at every tier") {
     const std::vector<Pixels> blocks = make_blocks(0xB7C7u, 180);
     for(const auto& weights : {uniform, perceptual, no_alpha, heavy_alpha}) {
-        for(const Tier tier : all_tiers) {
+        for(const Quality tier : all_qualities) {
             const Bc7Params params{.tier = tier, .weights = weights, .mode_mask = 0xFF};
             for(u32 n = 0; n < blocks.size(); ++n) {
                 std::array<u8, 16> block{};
@@ -393,7 +393,7 @@ TEST_CASE("BC7: the error the encoder judged is the error of bcdec's decode, at 
 TEST_CASE("BC7: a single-mode mask uses only that mode, and its error is bcdec's") {
     const std::vector<Pixels> blocks = make_blocks(0xA5A5u, 72);
     for(u32 mode = 0; mode < 8; ++mode) {
-        for(const Tier tier : {Tier::Realtime, Tier::Balanced, Tier::Production}) {
+        for(const Quality tier : {Quality::Realtime, Quality::Balanced, Quality::Production}) {
             const Bc7Params params{.tier = tier, .weights = perceptual, .mode_mask = static_cast<u8>(1u << mode)};
             for(u32 n = 0; n < blocks.size(); ++n) {
                 std::array<u8, 16> block{};
@@ -411,7 +411,7 @@ TEST_CASE("BC7: a later tier never raises a block's error") {
     for(const auto& weights : {uniform, perceptual}) {
         for(u32 n = 0; n < blocks.size(); ++n) {
             f32 previous = std::numeric_limits<f32>::infinity();
-            for(const Tier tier : all_tiers) {
+            for(const Quality tier : all_qualities) {
                 std::array<u8, 16> block{};
                 const f32 e = bc7::encode_block(blocks[n].data(), {.tier = tier, .weights = weights, .mode_mask = 0xFF}, block.data());
                 INFO("block ", n, " tier ", static_cast<int>(tier));
@@ -428,7 +428,7 @@ TEST_CASE("BC7: every solid colour is lossless at every tier") {
         Pixels px{};
         const u32 colour = n < 256 ? (n * 0x01010101u) : (rng.next() | (rng.next() << 24));
         px.fill(colour);
-        for(const Tier tier : all_tiers) {
+        for(const Quality tier : all_qualities) {
             std::array<u8, 16> block{};
             const f32 e = bc7::encode_block(px.data(), {.tier = tier}, block.data());
             INFO("colour ", colour, " tier ", static_cast<int>(tier));
@@ -442,7 +442,7 @@ TEST_CASE("BC7: the batched entry point writes what the single block encoder wri
     const std::vector<Pixels> blocks = make_blocks(0xBA7Cu, 64);
     std::vector<u32> pixels;
     for(const auto& b : blocks) { pixels.insert(pixels.end(), b.begin(), b.end()); }
-    for(const Tier tier : all_tiers) {
+    for(const Quality tier : all_qualities) {
         const Bc7Params params{.tier = tier, .weights = perceptual, .mode_mask = 0xFF};
         std::vector<u8> batch(blocks.size() * 16);
         encode_bc7_blocks(pixels.data(), static_cast<u32>(blocks.size()), params, batch.data());

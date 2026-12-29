@@ -1,6 +1,4 @@
-// The BC7 encoder on CUDA (include/slop/bc7_cuda.hpp): the host's side, with the order of the passes (bc7_passes.cuh).
-
-#include <slop/bc7_cuda.hpp>
+// The BC7 encoder on CUDA (Context::reserve_bc7 and Context::encode_bc7, context.hpp): the host's side, with the order of the passes (bc7_passes.cuh).
 
 #include "bc7_passes.cuh"
 
@@ -118,7 +116,7 @@ namespace slop::detail::bc7::gpu {
             const u32 can = every_rotation((allowed(5) ? split_five : 0u) | (allowed(4) ? split_four | split_four_other : 0u));
             if((step.set & can) != 0) { to.add(Kind::Split, step); }
         }
-        [[nodiscard]] auto rank_two() const -> Kind { return params.tier >= Tier::High ? Kind::RankTwoMore : Kind::RankTwo; }
+        [[nodiscard]] auto rank_two() const -> Kind { return params.tier >= Quality::High ? Kind::RankTwoMore : Kind::RankTwo; }
 
         // The mode Realtime falls back to, when none of those it tries is allowed; 8: some is.
         [[nodiscard]] auto fallback() const -> u32 {
@@ -155,7 +153,7 @@ namespace slop::detail::bc7::gpu {
         }
 
         void fast(Steps& to) const {
-            const bool more = params.tier > Tier::Fast;
+            const bool more = params.tier > Quality::Fast;
             // The ranking does for Balanced as well, which works on the other blocks, too. (After a fallback to mode 3 the CPU encoder
             // has ranked all partitions.)
             const u32 parts = Opaque && fallback() == 3 ? 64u : fast_rank2_parts;
@@ -220,7 +218,7 @@ namespace slop::detail::bc7::gpu {
 
     template<bool Unit>
     void launch(const Launch& l) {
-        const Tier tier = l.params.tier;
+        const Quality tier = l.params.tier;
         const dim3 group{128};
         const dim3 lists = Launch::groups(2 * static_cast<std::size_t>(l.work.entries));
         // The steps of a stage: the next one of both classes at a time.
@@ -239,7 +237,7 @@ namespace slop::detail::bc7::gpu {
         const auto refine = [&](Round round, u32 passes) { run_refine<Unit>(l, {.modes = modes, .passes = passes, .round = round, .search = true}); };
         const auto climb = [&](Round round, bool pairs) { run_climbs<Unit>(l, {.modes = modes, .round = round, .moves = pairs ? 8u : 4u}); };
 
-        run_front<Unit>(l, tier == Tier::Realtime);
+        run_front<Unit>(l, tier == Quality::Realtime);
         steps([](const auto& s, Steps& to) { s.realtime(to); });
         // Least squares on the best mode (once more after a fallback, which has its own).
         const Stages<true> opaque{l.params};
@@ -248,15 +246,15 @@ namespace slop::detail::bc7::gpu {
         const u32 best = opaque.realtime_modes() | (other.realtime_modes() << mode_count);
         for(const u32 passes : {1u, 2u}) {
             const u32 of = best & (passes == 2 ? fallen : ~fallen);
-            if(of != 0) { run_refine<Unit>(l, {.modes = of, .passes = passes, .only_best = true, .write = tier == Tier::Realtime}); }
+            if(of != 0) { run_refine<Unit>(l, {.modes = of, .passes = passes, .only_best = true, .write = tier == Quality::Realtime}); }
         }
-        if(tier == Tier::Realtime) { return; }
+        if(tier == Quality::Realtime) { return; }
 
         steps([](const auto& s, Steps& to) { s.fast(to); });
         select(0, fast_round, fast_refine, false, false, true);
         refine(fast_round, fast_passes);
         merge(fast_refine);
-        if(tier >= Tier::Balanced) {
+        if(tier >= Quality::Balanced) {
             steps([](const auto& s, Steps& to) { s.balanced(to); });
             select(0, balanced_round, balanced_refine);
             refine(balanced_round, balanced_passes);
@@ -264,7 +262,7 @@ namespace slop::detail::bc7::gpu {
             climb(balanced_climb_round, false);
             merge(balanced_climbs);
         }
-        if(tier >= Tier::High) {
+        if(tier >= Quality::High) {
             steps([](const auto& s, Steps& to) { s.high(to); });
             select(0, high_round, high_refine);
             refine(high_round, high_passes);
@@ -272,7 +270,7 @@ namespace slop::detail::bc7::gpu {
             climb(high_climb_round, false);
             merge(high_climbs);
         }
-        if(tier >= Tier::Production) {
+        if(tier >= Quality::Production) {
             steps([](const auto& s, Steps& to) { s.production(to); });
             select(0, production_round, production_refine);
             refine(production_round, production_passes);
@@ -292,15 +290,15 @@ namespace slop::gpu {
         using bc7::KernelParams;
 
         // Realtime keeps one candidate of a block; the slower tiers keep much more, and take shorter runs instead.
-        [[nodiscard]] auto run_of(Tier tier, u64 blocks) -> std::size_t { return static_cast<std::size_t>(std::min<u64>(blocks, tier == Tier::Realtime ? run_blocks : run_blocks / 4)); }
+        [[nodiscard]] auto run_of(Quality tier, u64 blocks) -> std::size_t { return static_cast<std::size_t>(std::min<u64>(blocks, tier == Quality::Realtime ? run_blocks : run_blocks / 4)); }
 
         // The scratch memory for n blocks: Work's arrays from base (null: only the size).
-        [[nodiscard]] auto lay_out(Tier tier, std::size_t n, u8* base, Work& work) -> std::size_t {
+        [[nodiscard]] auto lay_out(Quality tier, std::size_t n, u8* base, Work& work) -> std::size_t {
             Arena arena{base};
-            const bool realtime = tier == Tier::Realtime;
+            const bool realtime = tier == Quality::Realtime;
             work.entries = static_cast<u32>(n);
             work.stride = realtime ? 0 : work.entries;
-            work.ranks = tier >= Tier::High ? 8 : 2;
+            work.ranks = tier >= Quality::High ? 8 : 2;
             work.ranks3 = 4;
             arena.place(work.header, 1);
             arena.place(work.open, n);
@@ -318,23 +316,23 @@ namespace slop::gpu {
             arena.place(work.order, n);
             arena.place(work.queue, bc7::mode_count * n);
             arena.place(work.tried, 2 * n);
-            if(tier >= Tier::Balanced) { arena.place(work.climbed, 3 * n * (tier == Tier::Balanced ? bc7::tuning::balanced_climbs : std::max(bc7::tuning::high_climbs, bc7::tuning::production_climbs))); }
+            if(tier >= Quality::Balanced) { arena.place(work.climbed, 3 * n * (tier == Quality::Balanced ? bc7::tuning::balanced_climbs : std::max(bc7::tuning::high_climbs, bc7::tuning::production_climbs))); }
             return arena.bytes;
         }
     }
 
-    auto Bc7Encoder::reserve(std::uint32_t width, std::uint32_t height, Tier tier, bool host) noexcept -> Status {
+    auto Context::reserve_bc7(std::uint32_t width, std::uint32_t height, Quality tier) noexcept -> Status {
         const u64 blocks = block_count(width, height);
         if(blocks == 0) { return Status::Ok; }
         std::size_t bytes = 0;
-        for(const Tier t : all_tiers) {
+        for(const Quality t : all_qualities) {
             Work work{};
             if(t <= tier) { bytes = std::max(bytes, lay_out(t, run_of(t, blocks), nullptr, work)); }
         }
-        return grow(scratch_, bytes) && (!host || reserve_host(Format::BC7, PixelType::RGBA8_UNORM, width, height)) ? Status::Ok : Status::GpuError;
+        return grow(scratch_, bytes) ? Status::Ok : Status::GpuError;
     }
 
-    auto Bc7Encoder::encode_device(const Surface& surface, std::span<std::uint8_t> out, const EncodeOptions& options, CUstream_st* stream) noexcept -> Status {
+    auto Context::encode_bc7(const ImageView& surface, std::span<std::uint8_t> out, const EncodeOptions& options, CUstream_st* stream) noexcept -> Status {
         if(const Status s = check(Format::BC7, surface, out.size()); s != Status::Ok) { return s; }
         if(!find_processors()) { return Status::GpuError; }
         const Settings settings = make_settings(options);
@@ -362,14 +360,5 @@ namespace slop::gpu {
             if(failed(cudaGetLastError())) { return Status::GpuError; }
         }
         return Status::Ok;
-    }
-
-    auto Bc7Encoder::encode(const Surface& surface, std::span<std::uint8_t> out, const EncodeOptions& options) noexcept -> Status {
-        if(const Status s = check(Format::BC7, surface, out.size()); s != Status::Ok) { return s; }
-        Surface device;
-        std::span<std::uint8_t> blocks;
-        Status status = upload(Format::BC7, surface, device, blocks);
-        if(status == Status::Ok) { status = encode_device(device, blocks, options, stream_); }
-        return download(blocks, out, status);
     }
 }

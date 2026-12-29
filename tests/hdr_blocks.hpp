@@ -80,16 +80,16 @@ namespace slop_test::hdr {
 
     struct GoldenConfig {
         bool is_signed;
-        Tier tier;
+        Quality tier;
         const Weighting* weighting;
-        [[nodiscard]] auto name() const -> std::string { return std::string{is_signed ? "SF16 " : "UF16 "} + slop::tier_name(tier) + " " + weighting->name; }
+        [[nodiscard]] auto name() const -> std::string { return std::string{is_signed ? "SF16 " : "UF16 "} + slop::to_string(tier) + " " + weighting->name; }
         [[nodiscard]] auto params() const -> Bc6hParams { return {.is_signed = is_signed, .tier = tier, .weights = weighting->w}; }
     };
 
     inline auto golden_configs() -> std::vector<GoldenConfig> {
         std::vector<GoldenConfig> configs;
         for(const bool is_signed : {false, true}) {
-            for(const Tier tier : all_tiers) {
+            for(const Quality tier : all_qualities) {
                 for(const Weighting& w : golden_weightings) { configs.push_back({is_signed, tier, &w}); }
             }
         }

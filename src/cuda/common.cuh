@@ -4,7 +4,7 @@
 // lists of blocks between the passes, and the checks and sizes of an encode. A surface is encoded in runs of up to run_blocks
 // blocks, which bounds the working memory.
 
-#include <slop/cuda.hpp>
+#include "context.hpp"
 
 #include "../common.hpp"
 
@@ -169,7 +169,7 @@ namespace slop::detail::gpu {
     [[nodiscard]] inline auto run_length(u64 blocks) -> std::size_t { return static_cast<std::size_t>(std::min<u64>(blocks, run_blocks)); }
 
     // The run of up to `run` blocks from block `first` of a surface on.
-    [[nodiscard]] inline auto source_of(const Surface& surface, u64 first, std::size_t run) -> Source {
+    [[nodiscard]] inline auto source_of(const ImageView& surface, u64 first, std::size_t run) -> Source {
         const u32 bytes = pixel_bytes(surface.type);
         const std::size_t pitch = surface.row_pitch != 0 ? surface.row_pitch : static_cast<std::size_t>(surface.width) * bytes;
         const std::uintptr_t alignment = reinterpret_cast<std::uintptr_t>(surface.pixels) | pitch;
@@ -187,10 +187,10 @@ namespace slop::detail::gpu {
     }
 
     // What slop::encode returns for these arguments, short of encoding, for a valid format.
-    [[nodiscard]] inline auto check(Format format, const Surface& surface, std::size_t out_bytes) -> Status {
+    [[nodiscard]] inline auto check(Format format, const ImageView& surface, std::size_t out_bytes) -> Status {
         if(static_cast<u32>(surface.type) > static_cast<u32>(PixelType::RGBA32_FLOAT)) { return Status::UnsupportedPixelType; }
         const std::size_t row = static_cast<std::size_t>(surface.width) * pixel_bytes(surface.type);
-        if(surface.pixels == nullptr || row == 0 || surface.height == 0 || (surface.row_pitch != 0 && surface.row_pitch < row)) { return Status::InvalidSurface; }
+        if(surface.pixels == nullptr || row == 0 || surface.height == 0 || (surface.row_pitch != 0 && surface.row_pitch < row)) { return Status::InvalidImage; }
         if(!accepts(format, surface.type)) { return Status::UnsupportedPixelType; }
         return out_bytes < compressed_size(format, surface.width, surface.height) ? Status::OutputTooSmall : Status::Ok;
     }

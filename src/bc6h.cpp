@@ -1223,11 +1223,11 @@ namespace slop::detail {
                 climb_best(production_climbs, true);
             }
 
-            void run(Tier tier) {
-                if(stage_realtime() || tier < Tier::Fast) { return; }
-                if(stage_fast() || tier < Tier::Balanced) { return; }
-                if(stage_balanced() || tier < Tier::High) { return; }
-                if(stage_high() || tier < Tier::Production) { return; }
+            void run(Quality tier) {
+                if(stage_realtime() || tier < Quality::Fast) { return; }
+                if(stage_fast() || tier < Quality::Balanced) { return; }
+                if(stage_balanced() || tier < Quality::High) { return; }
+                if(stage_high() || tier < Quality::Production) { return; }
                 stage_production();
             }
         };

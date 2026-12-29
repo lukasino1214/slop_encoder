@@ -3154,16 +3154,16 @@ namespace slop::detail::bc7 {
                 List all;
                 for(u32 b = 0; b < n; ++b) { all.add(b); }
                 stage_realtime(all);
-                if(p.tier < Tier::Fast) { return; }
+                if(p.tier < Quality::Fast) { return; }
                 List l = not_done(all);
                 stage_fast(l);
-                if(p.tier < Tier::Balanced) { return; }
+                if(p.tier < Quality::Balanced) { return; }
                 l = not_done(l);
                 stage_balanced(l);
-                if(p.tier < Tier::High) { return; }
+                if(p.tier < Quality::High) { return; }
                 l = not_done(l);
                 stage_high(l);
-                if(p.tier < Tier::Production) { return; }
+                if(p.tier < Quality::Production) { return; }
                 l = not_done(l);
                 stage_production(l);
             }

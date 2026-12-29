@@ -1,6 +1,4 @@
-// The BC1 encoder on CUDA (include/slop/bc1_cuda.hpp): the host's side. The kernels are in bc1_passes.cuh.
-
-#include <slop/bc1_cuda.hpp>
+// The BC1 encoder on CUDA (Context::reserve_bc1 and Context::encode_bc1, context.hpp): the host's side. The kernels are in bc1_passes.cuh.
 
 #include "bc1_passes.cuh"
 
@@ -12,7 +10,7 @@ namespace slop::gpu {
 
         // The scratch memory for n blocks: Work's arrays from base (null: only the size). (151 MB for a whole run of run_blocks
         // blocks at Production.)
-        [[nodiscard]] auto lay_out(Tier tier, std::size_t n, u8* base, Work& work) -> std::size_t {
+        [[nodiscard]] auto lay_out(Quality tier, std::size_t n, u8* base, Work& work) -> std::size_t {
             Arena arena{base};
             place_front(arena, tier, n, work);
             place_later(arena, tier, n, Kind::opaque, work);
@@ -23,9 +21,9 @@ namespace slop::gpu {
         void launch(const Source& source, const Params& params, const Work& work, u8* out, int processors, cudaStream_t stream) {
             const dim3 groups = thread_groups(source.blocks);
             const dim3 group{thread_group};
-            if(params.tier == Tier::Realtime) {
+            if(params.tier == Quality::Realtime) {
                 front_kernel<Integer, K, 0><<<groups, group, 0, stream>>>(source, params, work, out);
-            } else if(params.tier == Tier::Fast) {
+            } else if(params.tier == Quality::Fast) {
                 front_kernel<Integer, K, 1><<<groups, group, 0, stream>>>(source, params, work, out);
             } else {
                 front_kernel<Integer, K, 2><<<groups, group, 0, stream>>>(source, params, work, out);
@@ -34,14 +32,14 @@ namespace slop::gpu {
         }
     }
 
-    auto Bc1Encoder::reserve(std::uint32_t width, std::uint32_t height, Tier tier, bool host) noexcept -> Status {
+    auto Context::reserve_bc1(std::uint32_t width, std::uint32_t height, Quality tier) noexcept -> Status {
         const u64 blocks = block_count(width, height);
         if(blocks == 0) { return Status::Ok; }
         Work work{};
-        return grow(scratch_, lay_out(tier, run_length(blocks), nullptr, work)) && (!host || reserve_host(Format::BC1, PixelType::RGBA8_UNORM, width, height)) ? Status::Ok : Status::GpuError;
+        return grow(scratch_, lay_out(tier, run_length(blocks), nullptr, work)) ? Status::Ok : Status::GpuError;
     }
 
-    auto Bc1Encoder::encode_device(const Surface& surface, std::span<std::uint8_t> out, const EncodeOptions& options, CUstream_st* stream) noexcept -> Status {
+    auto Context::encode_bc1(const ImageView& surface, std::span<std::uint8_t> out, const EncodeOptions& options, CUstream_st* stream) noexcept -> Status {
         if(const Status s = check(Format::BC1, surface, out.size()); s != Status::Ok) { return s; }
         if(!find_processors()) { return Status::GpuError; }
         const Params params = make_gpu_params(options, false);
@@ -74,14 +72,5 @@ namespace slop::gpu {
             if(failed(cudaGetLastError())) { return Status::GpuError; }
         }
         return Status::Ok;
-    }
-
-    auto Bc1Encoder::encode(const Surface& surface, std::span<std::uint8_t> out, const EncodeOptions& options) noexcept -> Status {
-        if(const Status s = check(Format::BC1, surface, out.size()); s != Status::Ok) { return s; }
-        Surface device;
-        std::span<std::uint8_t> blocks;
-        Status status = upload(Format::BC1, surface, device, blocks);
-        if(status == Status::Ok) { status = encode_device(device, blocks, options, stream_); }
-        return download(blocks, out, status);
     }
 }

@@ -1,11 +1,11 @@
-// slop_coder: the encoder under development (include/slop/bc.hpp). Always built.
+// slop_encoder: the encoder under development (include/slop/slop.hpp). Always built.
 #include <encoders/common.hpp>
 
-#include <slop/bc.hpp>
+#include <slop/slop.hpp>
 
 namespace slopbench {
     namespace {
-        // Presets are library tiers, by slop::tier_name() ("realtime" -> EncodeOptions::tier = Tier::Realtime).
+        // Presets are the library's qualities, by slop::to_string() ("realtime" -> EncodeOptions::quality = Quality::Realtime).
         constexpr std::array<std::string_view, 5> tiers_all = {"realtime", "fast", "balanced", "high", "production"};
 
         auto slop_format(BcFormat format) -> slop::Format {
@@ -21,9 +21,9 @@ namespace slopbench {
             return slop::Format::BC1;
         }
 
-        auto parse_tier(std::string_view preset) -> std::optional<slop::Tier> {
-            for(const slop::Tier tier : slop::all_tiers) {
-                if(preset == slop::tier_name(tier)) { return tier; }
+        auto parse_tier(std::string_view preset) -> std::optional<slop::Quality> {
+            for(const slop::Quality tier : slop::all_qualities) {
+                if(preset == slop::to_string(tier)) { return tier; }
             }
             return std::nullopt;
         }
@@ -45,14 +45,14 @@ namespace slopbench {
                 if(!tier) { return unknown_preset(name(), preset); }
 
                 slop::EncodeOptions options;
-                options.tier = *tier;
+                options.quality = *tier;
                 options.metric = input.perceptual ? slop::ErrorMetric::Perceptual : slop::ErrorMetric::Uniform;
-                options.bc1_alpha_threshold = 0;  // BC1 is benchmarked opaque
+                options.bc1.alpha_threshold = 0;  // BC1 is benchmarked opaque
                 // A source without alpha: its alpha is not measured, so BC7 (whose alpha shares the colour's bits) is told it
                 // does not count, as ispc_tc gets its opaque profile.
-                if(input.format == BcFormat::BC7 && !input.has_alpha) { options.channel_weights[3] = 0.0f; }
+                if(input.format == BcFormat::BC7 && !input.has_alpha) { options.ignore_alpha = true; }
 
-                slop::Surface surface;
+                slop::ImageView surface;
                 if(const auto* hdr = std::get_if<SurfaceRgbaF16>(&input.surface)) {
                     surface = {.pixels = hdr->pixels, .width = hdr->width, .height = hdr->height, .row_pitch = hdr->row_pitch, .type = slop::PixelType::RGBA16_FLOAT};
                 } else {
@@ -60,7 +60,7 @@ namespace slopbench {
                     surface = {.pixels = ldr.pixels, .width = ldr.width, .height = ldr.height, .row_pitch = ldr.row_pitch, .type = slop::PixelType::RGBA8_UNORM};
                 }
                 const slop::Status status = slop::encode(slop_format(input.format), surface, out, options);
-                if(status != slop::Status::Ok) { return std::unexpected{fmt::format("slop: {}", slop::status_text(status))}; }
+                if(status != slop::Status::Ok) { return std::unexpected{fmt::format("slop: {}", slop::to_string(status))}; }
                 return {};
             }
         };

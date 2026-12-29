@@ -1,4 +1,4 @@
-// The BC2 and BC3 encoder on CUDA (include/slop/bc23_cuda.hpp). A block is 8 bytes of alpha and 8 bytes of colours, coded each
+// The BC2 and BC3 encoder on CUDA (Context::reserve_bc23 and Context::encode_bc23, context.hpp). A block is 8 bytes of alpha and 8 bytes of colours, coded each
 // by itself: BC2's alpha has 4 bits per pixel, BC3's is a BC4 block, and the colours are a BC1 block that is always read in the
 // 4-colour mode. So these are the passes of BC1 (bc1_passes.cuh) and BC4 (bc4_passes.cuh) with other places for their blocks,
 // behind a front pass of their own, which loads the pixels once for both halves:
@@ -6,8 +6,6 @@
 //   Realtime, Fast   the front pass codes and stores whole blocks.
 //   Balanced and up  it stores the halves that are done, and lists the others. The passes for the lists of alphas follow, then
 //                    those for the lists of colours.
-
-#include <slop/bc23_cuda.hpp>
 
 #include "bc1_passes.cuh"
 #include "bc4_passes.cuh"
@@ -30,7 +28,7 @@ namespace slop::gpu {
 
         // The scratch memory for n blocks: Work's arrays from base (null: only the size). (143 MB for a whole run of run_blocks
         // blocks at Production.)
-        [[nodiscard]] auto lay_out(Format format, Tier tier, std::size_t n, u8* base, Work& work) -> std::size_t {
+        [[nodiscard]] auto lay_out(Format format, Quality tier, std::size_t n, u8* base, Work& work) -> std::size_t {
             Arena front{base};
             colour::place_front(front, tier, n, work.colours);
             Arena later = front;
@@ -76,7 +74,7 @@ namespace slop::gpu {
                 first = explicit_alpha(pixels);
                 if constexpr(Depth >= 2) { store_block(out, 2 * b, first); }
             } else {
-                const alpha::Params alpha_params{.max_value = 255, .snorm = false, .tier = Tier::Realtime};  // (the kernels do not read the tier)
+                const alpha::Params alpha_params{.max_value = 255, .snorm = false, .tier = Quality::Realtime};  // (the kernels do not read the tier)
                 alpha::Channel channel{alpha_params};
                 channel.load(pixels, 3);
                 alpha::front<Depth>(channel);
@@ -101,9 +99,9 @@ namespace slop::gpu {
             const dim3 groups = thread_groups(source.blocks);
             const dim3 group{thread_group};
             const alpha::Regions first = alpha::regions_of(0);
-            if(params.tier == Tier::Realtime) {
+            if(params.tier == Quality::Realtime) {
                 front_kernel<F, Integer, 0><<<groups, group, 0, stream>>>(source, params, work, first, out);
-            } else if(params.tier == Tier::Fast) {
+            } else if(params.tier == Quality::Fast) {
                 front_kernel<F, Integer, 1><<<groups, group, 0, stream>>>(source, params, work, first, out);
             } else {
                 front_kernel<F, Integer, 2><<<groups, group, 0, stream>>>(source, params, work, first, out);
@@ -116,16 +114,16 @@ namespace slop::gpu {
         }
     }
 
-    auto Bc23Encoder::reserve(Format format, std::uint32_t width, std::uint32_t height, Tier tier, bool host) noexcept -> Status {
+    auto Context::reserve_bc23(Format format, std::uint32_t width, std::uint32_t height, Quality tier) noexcept -> Status {
         if(!valid(format)) { return Status::InvalidFormat; }
         const u64 blocks = block_count(width, height);
         if(blocks == 0) { return Status::Ok; }
         Work work{};
         const std::size_t bytes = lay_out(format, tier, run_length(blocks), nullptr, work);
-        return grow(scratch_, bytes) && (!host || reserve_host(format, PixelType::RGBA8_UNORM, width, height)) ? Status::Ok : Status::GpuError;
+        return grow(scratch_, bytes) ? Status::Ok : Status::GpuError;
     }
 
-    auto Bc23Encoder::encode_device(Format format, const Surface& surface, std::span<std::uint8_t> out, const EncodeOptions& options, CUstream_st* stream) noexcept -> Status {
+    auto Context::encode_bc23(Format format, const ImageView& surface, std::span<std::uint8_t> out, const EncodeOptions& options, CUstream_st* stream) noexcept -> Status {
         if(!valid(format)) { return Status::InvalidFormat; }
         if(const Status s = check(format, surface, out.size()); s != Status::Ok) { return s; }
         if(!find_processors()) { return Status::GpuError; }
@@ -160,15 +158,5 @@ namespace slop::gpu {
             if(failed(cudaGetLastError())) { return Status::GpuError; }
         }
         return Status::Ok;
-    }
-
-    auto Bc23Encoder::encode(Format format, const Surface& surface, std::span<std::uint8_t> out, const EncodeOptions& options) noexcept -> Status {
-        if(!valid(format)) { return Status::InvalidFormat; }
-        if(const Status s = check(format, surface, out.size()); s != Status::Ok) { return s; }
-        Surface device;
-        std::span<std::uint8_t> blocks;
-        Status status = upload(format, surface, device, blocks);
-        if(status == Status::Ok) { status = encode_device(format, device, blocks, options, stream_); }
-        return download(blocks, out, status);
     }
 }

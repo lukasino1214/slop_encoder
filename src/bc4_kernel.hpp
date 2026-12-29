@@ -596,12 +596,12 @@ namespace slop::detail::bc4 {
             }
 
             // Realtime and Fast.
-            void front(Tier tier) {
+            void front(Quality tier) {
                 {
                     SLOP_PROFILE(stage_realtime);
                     realtime();
                 }
-                if(tier < Tier::Fast) { return; }
+                if(tier < Quality::Fast) { return; }
                 const MI alive = alive_now();
                 if(!xsimd::any(alive)) { return; }
                 SLOP_PROFILE(stage_fast);
@@ -1752,13 +1752,13 @@ namespace slop::detail::bc4 {
             }
 
             // pass 0: Balanced's regions; otherwise every stage up to the tier's (High, Production).
-            void run(u32 pass, Tier tier) {
+            void run(u32 pass, Quality tier) {
                 prepare_rows();
                 if(pass == 0) {
                     regions_of(0);
                     return;
                 }
-                if(stage(0) || stage(1) || tier < Tier::Production) { return; }
+                if(stage(0) || stage(1) || tier < Quality::Production) { return; }
                 static_cast<void>(stage(2));
             }
         };
@@ -1817,7 +1817,7 @@ namespace slop::detail::bc4 {
             using Kernel = ChannelKernel<Arch>;
             constexpr u32 W = Kernel::W;
             const auto lanes_at = [n](u32 g) { return n - g < W ? n - g : W; };
-            if(params.tier < Tier::Balanced) {
+            if(params.tier < Quality::Balanced) {
                 for(u32 g = 0; g < n; g += W) {
                     Kernel a{pixels, g, lanes_at(g), channel, params};
                     a.front(params.tier);
@@ -1840,7 +1840,7 @@ namespace slop::detail::bc4 {
             }
             // The search (Search::run).
             for(u32 c = 0; c < C; ++c) {
-                if(params.tier == Tier::Balanced) {
+                if(params.tier == Quality::Balanced) {
                     search_pass<Arch>(pixels, n, channel + c, params, spans, state[c], 0);
                     refine_pass<Arch>(pixels, n, channel + c, params, state[c]);
                 } else {
@@ -1864,7 +1864,7 @@ namespace slop::detail::bc4 {
         // out + b * stride, G's after them.
         template<class Arch, u32 C = 1>
         void encode_channel_blocks_on(const u32* pixels, u32 count, u32 channel, const ChannelParams& params, u8* out, std::size_t stride) {
-            const SpanTablePointers spans = params.tier >= Tier::Balanced ? span_tables() : SpanTablePointers{};
+            const SpanTablePointers spans = params.tier >= Quality::Balanced ? span_tables() : SpanTablePointers{};
             State state[C];
             for(u32 base = 0; base < count; base += chunk) {
                 const u32 n = count - base < chunk ? count - base : chunk;

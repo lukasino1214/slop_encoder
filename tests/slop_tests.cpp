@@ -4,7 +4,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
-#include <slop/bc.hpp>
+#include <slop/slop.hpp>
 
 // The precise BC4/BC5 path, as the harness uses (bench/third_party/bcdec.c builds the implementation with it).
 #define BCDEC_BC4BC5_PRECISE
@@ -33,7 +33,7 @@ namespace {
     using slop::Format;
     using slop::PixelType;
     using slop::Status;
-    using slop::Tier;
+    using slop::Quality;
 
     constexpr std::array all_types = {PixelType::RGBA8_UNORM, PixelType::RGBA8_SNORM, PixelType::RGBA16_FLOAT, PixelType::RGBA32_FLOAT};
 
@@ -100,7 +100,7 @@ namespace {
         [[nodiscard]] auto pixel(u32 x, u32 y) -> u8* { return bytes.data() + y * pitch + x * pixel_bytes(type); }
         [[nodiscard]] auto pixel(u32 x, u32 y) const -> const u8* { return bytes.data() + y * pitch + x * pixel_bytes(type); }
 
-        [[nodiscard]] auto surface(bool packed_pitch = false) const -> slop::Surface {
+        [[nodiscard]] auto view(bool packed_pitch = false) const -> slop::ImageView {
             return {.pixels = bytes.data(), .width = width, .height = height, .row_pitch = packed_pitch ? 0 : pitch, .type = type};
         }
 
@@ -262,8 +262,8 @@ namespace {
 
     auto encode(Format format, const Image& image, const slop::EncodeOptions& options = {}) -> std::vector<u8> {
         std::vector<u8> out(slop::compressed_size(format, image.width, image.height), 0xCD);
-        const Status status = slop::encode(format, image.surface(), out, options);
-        REQUIRE_MESSAGE(status == Status::Ok, format_name(format), ": ", slop::status_text(status));
+        const Status status = slop::encode(format, image.view(), out, options);
+        REQUIRE_MESSAGE(status == Status::Ok, format_name(format), ": ", slop::to_string(status));
         return out;
     }
 
@@ -505,8 +505,8 @@ namespace {
 
     // The squared error of every block in the channels the case codes. BC3 alpha is decoded with bcdec's BC4 path: the
     // D3D rounding the encoder targets (bcdec's BC3 path truncates instead).
-    auto channel_errors(const ChannelCase& cc, const Image& image, Tier tier) -> std::vector<f64> {
-        const std::vector<u8> bytes = encode(cc.format, image, {.tier = tier});
+    auto channel_errors(const ChannelCase& cc, const Image& image, Quality tier) -> std::vector<f64> {
+        const std::vector<u8> bytes = encode(cc.format, image, {.quality = tier});
         Decoded decoded = decode(cc.format, bytes, image.width, image.height);
         if(cc.format == Format::BC3) {
             const u32 bw = slop::blocks_for(image.width);
@@ -545,14 +545,14 @@ namespace {
 }
 
 TEST_CASE("version and format table") {
-    CHECK(std::string{slop::version()} == "0.7.0");
-    CHECK(SLOP_VERSION_MAJOR == 0);
-    CHECK(SLOP_VERSION_MINOR == 6);
-    CHECK(SLOP_VERSION_PATCH == 0);
+    CHECK(std::string{slop::version()} == SLOP_VERSION_STRING);
+    CHECK(std::string{slop::version()} == std::to_string(SLOP_VERSION_MAJOR) + "." + std::to_string(SLOP_VERSION_MINOR) + "." + std::to_string(SLOP_VERSION_PATCH));
+    CHECK(std::string{slop::cpu_kernel()}.size() > 0);
     std::set<std::string> names;
     for(const Format format : slop::all_formats) {
         const slop::FormatInfo info = slop::format_info(format);
         names.insert(info.name);
+        CHECK(std::string{slop::to_string(format)} == info.name);
         const bool small = format == Format::BC1 || format == Format::BC4_UNORM || format == Format::BC4_SNORM;
         CHECK(info.block_bytes == (small ? 8u : 16u));
         CHECK(info.channels >= 1);
@@ -560,6 +560,7 @@ TEST_CASE("version and format table") {
     }
     CHECK(names.size() == slop::all_formats.size());
     CHECK(slop::format_info(static_cast<Format>(200)).block_bytes == 0);
+    CHECK(std::string{slop::to_string(static_cast<Format>(200))}.empty());
     CHECK(slop::format_info(Format::BC6H_SF16).is_signed);
     CHECK(slop::format_info(Format::BC6H_SF16).hdr);
     CHECK_FALSE(slop::format_info(Format::BC7).hdr);
@@ -602,25 +603,25 @@ TEST_CASE("compressed_size and blocks_for") {
 TEST_CASE("every Status path") {
     const Image image = make_ldr(8, 8, PixelType::RGBA8_UNORM);
     std::vector<u8> out(slop::compressed_size(Format::BC1, 8, 8));
-    slop::Surface s = image.surface();
+    slop::ImageView s = image.view();
     CHECK(slop::encode(Format::BC1, s, out) == Status::Ok);
     CHECK(slop::encode(static_cast<Format>(10), s, out) == Status::InvalidFormat);
 
-    slop::Surface bad = s;
+    slop::ImageView bad = s;
     bad.type = static_cast<PixelType>(4);
     CHECK(slop::encode(Format::BC1, bad, out) == Status::UnsupportedPixelType);
     bad = s;
     bad.pixels = nullptr;
-    CHECK(slop::encode(Format::BC1, bad, out) == Status::InvalidSurface);
+    CHECK(slop::encode(Format::BC1, bad, out) == Status::InvalidImage);
     bad = s;
     bad.width = 0;
-    CHECK(slop::encode(Format::BC1, bad, out) == Status::InvalidSurface);
+    CHECK(slop::encode(Format::BC1, bad, out) == Status::InvalidImage);
     bad = s;
     bad.height = 0;
-    CHECK(slop::encode(Format::BC1, bad, out) == Status::InvalidSurface);
+    CHECK(slop::encode(Format::BC1, bad, out) == Status::InvalidImage);
     bad = s;
     bad.row_pitch = 8 * 4 - 1;
-    CHECK(slop::encode(Format::BC1, bad, out) == Status::InvalidSurface);
+    CHECK(slop::encode(Format::BC1, bad, out) == Status::InvalidImage);
     bad = s;
     bad.row_pitch = 0;  // packed
     CHECK(slop::encode(Format::BC1, bad, out) == Status::Ok);
@@ -632,25 +633,14 @@ TEST_CASE("every Status path") {
     CHECK(slop::encode(Format::BC1, s, small) == Status::OutputTooSmall);
     CHECK(slop::encode(Format::BC7, s, out) == Status::OutputTooSmall);  // BC7 needs twice the bytes
 
-    // encode_rows: 2 block rows.
-    CHECK(slop::encode_rows(Format::BC1, s, 0, 2, out) == Status::Ok);
-    CHECK(slop::encode_rows(Format::BC1, s, 1, 1, out) == Status::Ok);
-    CHECK(slop::encode_rows(Format::BC1, s, 2, 0, std::span<u8>{}) == Status::Ok);
-    CHECK(slop::encode_rows(Format::BC1, s, 0, 0, std::span<u8>{}) == Status::Ok);
-    CHECK(slop::encode_rows(Format::BC1, s, 3, 0, out) == Status::InvalidRange);
-    CHECK(slop::encode_rows(Format::BC1, s, 1, 2, out) == Status::InvalidRange);
-    CHECK(slop::encode_rows(Format::BC1, s, 0, 0xFFFFFFFFu, out) == Status::InvalidRange);
-    CHECK(slop::encode_rows(Format::BC1, s, 1, 1, std::span<u8>{out.data(), 15}) == Status::OutputTooSmall);
-    CHECK(slop::encode_rows(Format::BC1, s, 1, 1, std::span<u8>{out.data(), 16}) == Status::Ok);
-
     std::set<std::string> texts;
     for(int i = 0; i <= static_cast<int>(Status::UnsupportedCpu); ++i) {
-        const char* text = slop::status_text(static_cast<Status>(i));
+        const char* text = slop::to_string(static_cast<Status>(i));
         REQUIRE(text != nullptr);
         texts.insert(text);
     }
-    CHECK(texts.size() == 7);
-    CHECK(slop::status_text(static_cast<Status>(99)) != nullptr);
+    CHECK(texts.size() == 6);
+    CHECK(slop::to_string(static_cast<Status>(99)) != nullptr);
 }
 
 TEST_CASE("round trip through bcdec stays above a quality floor, at every tier and weighting") {
@@ -660,13 +650,13 @@ TEST_CASE("round trip through bcdec stays above a quality floor, at every tier a
         for(const PixelType type : all_types) {
             if(!slop::accepts(format, type)) { continue; }
             const Image image = source_for(format, w, h, type);
-            for(const Tier tier : slop::all_tiers) {
+            for(const Quality tier : slop::all_qualities) {
                 for(const slop::ErrorMetric metric : {slop::ErrorMetric::Uniform, slop::ErrorMetric::Perceptual}) {
                     CAPTURE(format_name(format));
                     CAPTURE(static_cast<int>(type));
-                    CAPTURE(slop::tier_name(tier));
+                    CAPTURE(slop::to_string(tier));
                     CAPTURE(static_cast<int>(metric));
-                    const std::vector<u8> blocks = encode(format, image, {.tier = tier, .metric = metric});
+                    const std::vector<u8> blocks = encode(format, image, {.quality = tier, .metric = metric});
                     const Decoded decoded = decode(format, blocks, w, h);
                     if(is_hdr(format)) {
                         const LogError e = log_error(image, decoded);
@@ -695,7 +685,7 @@ TEST_CASE("odd sizes: exact output size, nothing written past it, edge blocks re
             const Image image = source_for(format, w, h, type);
             const std::size_t size = slop::compressed_size(format, w, h);
             std::vector<u8> out(size + 32, 0xA5);
-            REQUIRE(slop::encode(format, image.surface(), std::span<u8>{out.data(), size}) == Status::Ok);
+            REQUIRE(slop::encode(format, image.view(), std::span<u8>{out.data(), size}) == Status::Ok);
             CHECK(std::all_of(out.begin() + static_cast<std::ptrdiff_t>(size), out.end(), [](u8 b) { return b == 0xA5; }));
             out.resize(size);
 
@@ -721,56 +711,58 @@ TEST_CASE("row-pitch padding and bytes after the image are never read") {
         CHECK(ea == encode(format, b));
         CHECK(ea == encode(format, packed));
         std::vector<u8> out(ea.size());
-        REQUIRE(slop::encode(format, packed.surface(true), out) == Status::Ok);
+        REQUIRE(slop::encode(format, packed.view(true), out) == Status::Ok);
         CHECK(out == ea);
     }
 }
 
-TEST_CASE("encode_rows joins into encode's output for every split; encoding is deterministic") {
+TEST_CASE("bands of the image join into encode's output; encoding is deterministic") {
+    // Threads encode bands whose first row is a multiple of 4 (include/slop/encode.hpp): views of the same pixels, with the
+    // last band ending in the image's partial block row.
     constexpr u32 w = 21;
     constexpr u32 h = 23;  // 6 block rows, the last partial
-    const u32 rows = slop::blocks_for(h);
     for(const Format format : slop::all_formats) {
         CAPTURE(format_name(format));
         const Image image = source_for(format, w, h, natural_type(format));
-        for(const Tier tier : {Tier::Realtime, Tier::Fast}) {
-            const slop::EncodeOptions options{.tier = tier};
+        const slop::ImageView view = image.view();
+        for(const Quality quality : {Quality::Realtime, Quality::Fast}) {
+            const slop::EncodeOptions options{.quality = quality};
             const std::vector<u8> whole = encode(format, image, options);
             CHECK(whole == encode(format, image, options));
-            const std::size_t row_bytes = whole.size() / rows;
-            for(u32 split = 0; split <= rows; ++split) {
+            const std::size_t row_bytes = slop::compressed_size(format, w, 4);
+            for(const u32 band : {4u, 8u, 12u, 16u, 20u, 24u}) {
+                CAPTURE(band);
                 std::vector<u8> joined(whole.size(), 0);
-                REQUIRE(slop::encode_rows(format, image.surface(), 0, split, std::span<u8>{joined.data(), split * row_bytes}, options) == Status::Ok);
-                REQUIRE(slop::encode_rows(format, image.surface(), split, rows - split, std::span<u8>{joined.data() + split * row_bytes, (rows - split) * row_bytes},
-                            options) == Status::Ok);
+                for(u32 y = 0; y < h; y += band) {
+                    slop::ImageView part = view;
+                    part.pixels = image.pixel(0, y);
+                    part.height = std::min(band, h - y);
+                    const std::size_t bytes = slop::compressed_size(format, w, part.height);
+                    REQUIRE(slop::encode(format, part, std::span<u8>{joined.data() + (y / 4) * row_bytes, bytes}, options) == Status::Ok);
+                }
                 CHECK(joined == whole);
             }
-            std::vector<u8> one_by_one(whole.size(), 0);
-            for(u32 r = 0; r < rows; ++r) {
-                REQUIRE(slop::encode_rows(format, image.surface(), r, 1, std::span<u8>{one_by_one.data() + r * row_bytes, row_bytes}, options) == Status::Ok);
-            }
-            CHECK(one_by_one == whole);
         }
     }
 }
 
-TEST_CASE("tiers have names; tiers past Production read as Production") {
+TEST_CASE("qualities have names; qualities past Production read as Production") {
     std::set<std::string> names;
-    for(const Tier tier : slop::all_tiers) {
-        const std::string name = slop::tier_name(tier);
+    for(const Quality tier : slop::all_qualities) {
+        const std::string name = slop::to_string(tier);
         CHECK(!name.empty());
         names.insert(name);
     }
-    CHECK(names.size() == slop::all_tiers.size());
-    CHECK(std::string{slop::tier_name(Tier::Production)} == "production");
-    CHECK(std::string{slop::tier_name(static_cast<Tier>(99))}.empty());
-    CHECK(std::is_sorted(slop::all_tiers.begin(), slop::all_tiers.end()));
-    CHECK(std::find(slop::all_tiers.begin(), slop::all_tiers.end(), slop::default_tier) != slop::all_tiers.end());
+    CHECK(names.size() == slop::all_qualities.size());
+    CHECK(std::string{slop::to_string(Quality::Production)} == "production");
+    CHECK(std::string{slop::to_string(static_cast<Quality>(99))}.empty());
+    CHECK(std::is_sorted(slop::all_qualities.begin(), slop::all_qualities.end()));
+    CHECK(slop::EncodeOptions{}.quality == Quality::Balanced);
 
     const Image image = make_ldr(16, 16, PixelType::RGBA8_UNORM);
     for(const Format format : {Format::BC1, Format::BC3, Format::BC4_UNORM, Format::BC7}) {
         CAPTURE(format_name(format));
-        CHECK(encode(format, image, {.tier = static_cast<Tier>(99)}) == encode(format, image, {.tier = Tier::Production}));
+        CHECK(encode(format, image, {.quality = static_cast<Quality>(99)}) == encode(format, image, {.quality = Quality::Production}));
     }
 }
 
@@ -778,19 +770,21 @@ TEST_CASE("channel weights that are not positive and finite count as 0") {
     const Image image = make_ldr(16, 16, PixelType::RGBA8_UNORM);
     for(const Format format : {Format::BC1, Format::BC3, Format::BC7}) {
         CAPTURE(format_name(format));
-        const auto zero_alpha = encode(format, image, {.tier = Tier::Fast, .channel_weights = {1, 1, 1, 0}});
-        CHECK(encode(format, image, {.tier = Tier::Fast, .channel_weights = {1, 1, 1, -3}}) == zero_alpha);
-        CHECK(encode(format, image, {.tier = Tier::Fast, .channel_weights = {1, 1, 1, std::numeric_limits<f32>::quiet_NaN()}}) == zero_alpha);
-        CHECK(encode(format, image, {.tier = Tier::Fast, .channel_weights = {1, 1, 1, std::numeric_limits<f32>::infinity()}}) == zero_alpha);
+        const auto zero_alpha = encode(format, image, {.quality = Quality::Fast, .channel_weights = {1, 1, 1, 0}});
+        CHECK(encode(format, image, {.quality = Quality::Fast, .channel_weights = {1, 1, 1, -3}}) == zero_alpha);
+        CHECK(encode(format, image, {.quality = Quality::Fast, .channel_weights = {1, 1, 1, std::numeric_limits<f32>::quiet_NaN()}}) == zero_alpha);
+        CHECK(encode(format, image, {.quality = Quality::Fast, .channel_weights = {1, 1, 1, std::numeric_limits<f32>::infinity()}}) == zero_alpha);
+        // ignore_alpha is the same as an alpha weight of 0, whatever the alpha weight given.
+        CHECK(encode(format, image, {.quality = Quality::Fast, .channel_weights = {1, 1, 1, 5}, .ignore_alpha = true}) == zero_alpha);
     }
     // All-zero weights still encode.
     const auto blocks = encode(Format::BC7, image, {.channel_weights = {0, 0, 0, 0}});
     CHECK(blocks.size() == slop::compressed_size(Format::BC7, 16, 16));
     // A BC7 mode mask of 0 means every mode, as the default; a mask of one mode writes only that mode.
-    CHECK(encode(Format::BC7, image, {.bc7_mode_mask = 0}) == encode(Format::BC7, image));
+    CHECK(encode(Format::BC7, image, {.bc7 = {.mode_mask = 0}}) == encode(Format::BC7, image));
     for(u32 mode = 0; mode < 8; ++mode) {
         CAPTURE(mode);
-        const auto only = encode(Format::BC7, image, {.tier = Tier::Fast, .bc7_mode_mask = static_cast<u8>(1u << mode)});
+        const auto only = encode(Format::BC7, image, {.quality = Quality::Fast, .bc7 = {.mode_mask = static_cast<u8>(1u << mode)}});
         bool all = true;
         for(std::size_t i = 0; i < only.size(); i += 16) { all = all && std::countr_zero(static_cast<u32>(only[i])) == static_cast<int>(mode); }
         CHECK(all);
@@ -819,9 +813,9 @@ TEST_CASE("solid blocks") {
         for(u32 y = 0; y < 8; ++y) {
             for(u32 x = 0; x < 8; ++x) { image.set_u8(x, y, {0xFF, 0x82, 0x00, 0xFF}); }  // 6-bit 32 -> 130
         }
-        for(const Tier tier : slop::all_tiers) {
-            CAPTURE(slop::tier_name(tier));
-            CHECK(std::isinf(psnr(image, decode(Format::BC1, encode(Format::BC1, image, {.tier = tier}), 8, 8), 0, 3)));
+        for(const Quality tier : slop::all_qualities) {
+            CAPTURE(slop::to_string(tier));
+            CHECK(std::isinf(psnr(image, decode(Format::BC1, encode(Format::BC1, image, {.quality = tier}), 8, 8), 0, 3)));
         }
     }
     SUBCASE("BC4/BC5: every value is lossless, UNORM and SNORM") {
@@ -836,8 +830,8 @@ TEST_CASE("solid blocks") {
                 for(u32 y = 0; y < 4; ++y) {
                     for(u32 x = 0; x < 4; ++x) { image.set_u8(x, y, {stored, other, 0, 0}); }
                 }
-                for(const Tier tier : slop::all_tiers) {
-                    const Decoded d = decode(format, encode(format, image, {.tier = tier}), 4, 4);
+                for(const Quality tier : slop::all_qualities) {
+                    const Decoded d = decode(format, encode(format, image, {.quality = tier}), 4, 4);
                     all = all && std::isinf(psnr(image, d, 0, color_channels(format)));
                 }
             }
@@ -864,8 +858,8 @@ TEST_CASE("solid blocks") {
     }
     SUBCASE("BC7: any solid colour is lossless at every tier") {
         Lcg rng{3};
-        for(const Tier tier : slop::all_tiers) {
-            CAPTURE(std::string{slop::tier_name(tier)});
+        for(const Quality tier : slop::all_qualities) {
+            CAPTURE(std::string{slop::to_string(tier)});
             f64 worst = 0;
             for(int i = 0; i < 200; ++i) {
                 const std::array<u8, 4> c = {static_cast<u8>(rng.range(0, 255)), static_cast<u8>(rng.range(0, 255)), static_cast<u8>(rng.range(0, 255)),
@@ -874,7 +868,7 @@ TEST_CASE("solid blocks") {
                 for(u32 y = 0; y < 4; ++y) {
                     for(u32 x = 0; x < 4; ++x) { image.set_u8(x, y, c); }
                 }
-                const Decoded d = decode(Format::BC7, encode(Format::BC7, image, {.tier = tier}), 4, 4);
+                const Decoded d = decode(Format::BC7, encode(Format::BC7, image, {.quality = tier}), 4, 4);
                 for(u32 y = 0; y < 4; ++y) {
                     for(u32 x = 0; x < 4; ++x) {
                         for(u32 ch = 0; ch < 4; ++ch) { worst = std::max(worst, std::abs(d.at(x, y, ch) - c[ch])); }
@@ -1063,9 +1057,9 @@ TEST_CASE("BC6H: a later tier never raises the error of any block") {
         for(std::size_t n = 0; n < images.size(); ++n) {
             CAPTURE(n);
             std::vector<f64> previous;
-            for(const Tier tier : slop::all_tiers) {
-                CAPTURE(std::string{slop::tier_name(tier)});
-                const std::vector<f64> errors = bc6h_block_errors(format, images[n], encode(format, images[n], {.tier = tier}));
+            for(const Quality tier : slop::all_qualities) {
+                CAPTURE(std::string{slop::to_string(tier)});
+                const std::vector<f64> errors = bc6h_block_errors(format, images[n], encode(format, images[n], {.quality = tier}));
                 if(!previous.empty()) {
                     std::size_t raised = 0;
                     for(std::size_t b = 0; b < errors.size(); ++b) { raised += errors[b] > previous[b] * (1.0 + 1e-6) ? 1 : 0; }
@@ -1097,9 +1091,9 @@ TEST_CASE("BC6H: flat blocks are lossless at every tier") {
             blocks.push_back(h);
         }
         const Image image = make_half_image(blocks);
-        for(const Tier tier : slop::all_tiers) {
-            CAPTURE(std::string{slop::tier_name(tier)});
-            const std::vector<f64> errors = bc6h_block_errors(format, image, encode(format, image, {.tier = tier}));
+        for(const Quality tier : slop::all_qualities) {
+            CAPTURE(std::string{slop::to_string(tier)});
+            const std::vector<f64> errors = bc6h_block_errors(format, image, encode(format, image, {.quality = tier}));
             std::size_t lossy = 0;
             for(const f64 e : errors) { lossy += e > 0.0 ? 1 : 0; }
             CHECK(lossy == 0);
@@ -1126,8 +1120,8 @@ TEST_CASE("BC1 modes: punch-through alpha, opaque blocks never use index 3") {
     };
 
     SUBCASE("threshold 0: opaque, whatever the alpha") {
-        for(const Tier tier : slop::all_tiers) {
-            const std::vector<u8> bytes = encode(Format::BC1, image, {.tier = tier});
+        for(const Quality tier : slop::all_qualities) {
+            const std::vector<u8> bytes = encode(Format::BC1, image, {.quality = tier});
             bool opaque = true;
             blocks_of(bytes, [&](u16 c0, u16 c1, u32 indices) { opaque = opaque && (c0 > c1 || !uses_index3(indices)); });
             CHECK(opaque);
@@ -1140,15 +1134,15 @@ TEST_CASE("BC1 modes: punch-through alpha, opaque blocks never use index 3") {
         }
     }
     SUBCASE("no 3-colour mode when it is not allowed") {
-        const std::vector<u8> bytes = encode(Format::BC1, image, {.tier = Tier::Production, .bc1_allow_three_color = false});
+        const std::vector<u8> bytes = encode(Format::BC1, image, {.quality = Quality::Production, .bc1 = {.allow_three_color = false}});
         bool four = true;
         blocks_of(bytes, [&](u16 c0, u16 c1, u32 indices) { four = four && (c0 > c1 || (c0 == c1 && indices == 0)); });
         CHECK(four);
     }
     SUBCASE("threshold 128: pixels below it decode as transparent black, the rest opaque") {
-        for(const Tier tier : {Tier::Realtime, Tier::Fast}) {
-            CAPTURE(slop::tier_name(tier));
-            const std::vector<u8> bytes = encode(Format::BC1, image, {.tier = tier, .bc1_alpha_threshold = 128});
+        for(const Quality tier : {Quality::Realtime, Quality::Fast}) {
+            CAPTURE(slop::to_string(tier));
+            const std::vector<u8> bytes = encode(Format::BC1, image, {.quality = tier, .bc1 = {.alpha_threshold = 128}});
             const Decoded d = decode(Format::BC1, bytes, 32, 32);
             bool ok = true;
             for(u32 y = 0; y < 32; ++y) {
@@ -1167,8 +1161,8 @@ TEST_CASE("BC1 modes: punch-through alpha, opaque blocks never use index 3") {
             for(u32 x = 0; x < 32; ++x) { opaque.pixel(x, y)[3] = 255; }
         }
         for(const Format format : {Format::BC2, Format::BC3}) {
-            const auto with_alpha = encode(format, image, {.tier = Tier::Fast});
-            const auto without = encode(format, opaque, {.tier = Tier::Fast});
+            const auto with_alpha = encode(format, image, {.quality = Quality::Fast});
+            const auto without = encode(format, opaque, {.quality = Quality::Fast});
             bool same = true;
             for(std::size_t i = 0; i < with_alpha.size(); i += 16) { same = same && std::memcmp(with_alpha.data() + i + 8, without.data() + i + 8, 8) == 0; }
             CHECK(same);
@@ -1204,9 +1198,9 @@ TEST_CASE("BC1-BC3 colour: a later tier never raises the error of any block") {
             CAPTURE(n);
             const Image& image = images[n];
             std::vector<f64> previous;
-            for(const Tier tier : slop::all_tiers) {
-                CAPTURE(std::string{slop::tier_name(tier)});
-                const std::vector<f64> errors = block_errors(image, decode(format, encode(format, image, {.tier = tier}), image.width, image.height));
+            for(const Quality tier : slop::all_qualities) {
+                CAPTURE(std::string{slop::to_string(tier)});
+                const std::vector<f64> errors = block_errors(image, decode(format, encode(format, image, {.quality = tier}), image.width, image.height));
                 if(!previous.empty()) {
                     std::size_t raised = 0;
                     for(std::size_t b = 0; b < errors.size(); ++b) { raised += errors[b] > previous[b] ? 1 : 0; }
@@ -1248,9 +1242,9 @@ TEST_CASE("BC7: a later tier never raises the error of any block") {
             CAPTURE(n);
             const Image& image = images[n];
             std::vector<f64> previous;
-            for(const Tier tier : slop::all_tiers) {
-                CAPTURE(std::string{slop::tier_name(tier)});
-                const auto blocks = encode(Format::BC7, image, {.tier = tier, .channel_weights = weights});
+            for(const Quality tier : slop::all_qualities) {
+                CAPTURE(std::string{slop::to_string(tier)});
+                const auto blocks = encode(Format::BC7, image, {.quality = tier, .channel_weights = weights});
                 const std::vector<f64> errors = block_errors(image, decode(Format::BC7, blocks, image.width, image.height), 0, channels);
                 if(!previous.empty()) {
                     std::size_t raised = 0;
@@ -1317,9 +1311,9 @@ TEST_CASE("BC1-BC3 colour: a solid colour gets the least error any endpoints giv
     for(const Case tc : {Case{Format::BC1, true}, Case{Format::BC1, false}, Case{Format::BC3, false}}) {
         CAPTURE(format_name(tc.format));
         CAPTURE(tc.three_color);
-        for(const Tier tier : slop::all_tiers) {
-            CAPTURE(std::string{slop::tier_name(tier)});
-            const std::vector<u8> bytes = encode(tc.format, image, {.tier = tier, .bc1_allow_three_color = tc.three_color});
+        for(const Quality tier : slop::all_qualities) {
+            CAPTURE(std::string{slop::to_string(tier)});
+            const std::vector<u8> bytes = encode(tc.format, image, {.quality = tier, .bc1 = {.allow_three_color = tc.three_color}});
             const std::vector<f64> errors = block_errors(image, decode(tc.format, bytes, image.width, image.height));
             std::size_t wrong = 0;
             for(std::size_t i = 0; i < colours.size(); ++i) {
@@ -1358,9 +1352,9 @@ TEST_CASE("BC1-BC3 colour: blocks of two 565 colours are lossless") {
     const Image image = make_blocks(16, 16, [&](u32 bx, u32 by, u32 x, u32 y) { return colours[(by * 16 + bx) * 2 + ((x / 2 + y / 2) % 2)]; });
     for(const Format format : {Format::BC1, Format::BC3}) {
         CAPTURE(format_name(format));
-        for(const Tier tier : slop::all_tiers) {
-            CAPTURE(std::string{slop::tier_name(tier)});
-            const std::vector<f64> errors = block_errors(image, decode(format, encode(format, image, {.tier = tier}), image.width, image.height));
+        for(const Quality tier : slop::all_qualities) {
+            CAPTURE(std::string{slop::to_string(tier)});
+            const std::vector<f64> errors = block_errors(image, decode(format, encode(format, image, {.quality = tier}), image.width, image.height));
             std::size_t lossy = 0;
             for(std::size_t b = 0; b < errors.size(); ++b) {
                 if(errors[b] > 0.0) {
@@ -1403,9 +1397,9 @@ TEST_CASE("BC1-BC3 colour: blocks of one decoded 4-colour palette are lossless a
     });
     for(const Format format : {Format::BC1, Format::BC3}) {
         CAPTURE(format_name(format));
-        for(const Tier tier : {Tier::High, Tier::Production}) {
-            CAPTURE(std::string{slop::tier_name(tier)});
-            const std::vector<f64> errors = block_errors(image, decode(format, encode(format, image, {.tier = tier}), image.width, image.height));
+        for(const Quality tier : {Quality::High, Quality::Production}) {
+            CAPTURE(std::string{slop::to_string(tier)});
+            const std::vector<f64> errors = block_errors(image, decode(format, encode(format, image, {.quality = tier}), image.width, image.height));
             CHECK(std::count_if(errors.begin(), errors.end(), [](f64 e) { return e > 0.0; }) == 0);
         }
     }
@@ -1455,8 +1449,8 @@ TEST_CASE("BC4, BC5 and BC3 alpha: a later tier never raises the error of any bl
             for(std::size_t n = 0; n < images.size(); ++n) {
                 CAPTURE(n);
                 std::vector<f64> previous;
-                for(const Tier tier : slop::all_tiers) {
-                    CAPTURE(std::string{slop::tier_name(tier)});
+                for(const Quality tier : slop::all_qualities) {
+                    CAPTURE(std::string{slop::to_string(tier)});
                     const std::vector<f64> errors = channel_errors(cc, images[n], tier);
                     if(!previous.empty()) {
                         std::size_t raised = 0;
@@ -1507,8 +1501,8 @@ TEST_CASE("BC4, BC5 and BC3 alpha: blocks that some endpoints code exactly are l
             for(const ChannelCase& cc : channel_cases) {
                 if(is_signed(cc.format) != sign) { continue; }
                 CAPTURE(format_name(cc.format));
-                for(const Tier tier : slop::all_tiers) {
-                    CAPTURE(std::string{slop::tier_name(tier)});
+                for(const Quality tier : slop::all_qualities) {
+                    CAPTURE(std::string{slop::to_string(tier)});
                     const std::vector<f64> errors = channel_errors(cc, image, tier);
                     std::size_t lossy = 0;
                     for(std::size_t b = 0; b < errors.size(); ++b) {
@@ -1535,10 +1529,10 @@ TEST_CASE("BC4: each tier comes within its margin of the best endpoints, over ev
     // (a block encoded before), with optima far outside their range. Measured: Balanced 0.17 (UNORM) and 0.27 (SNORM),
     // High 0 and 0.15, Production 0 and 0.0004.
     struct Margin {
-        Tier tier;
+        Quality tier;
         f64 db;
     };
-    constexpr std::array margins = {Margin{Tier::Balanced, 0.3}, Margin{Tier::High, 0.2}, Margin{Tier::Production, 0.002}};
+    constexpr std::array margins = {Margin{Quality::Balanced, 0.3}, Margin{Quality::High, 0.2}, Margin{Quality::Production, 0.002}};
     Lcg rng{25};
     for(const bool sign : {false, true}) {
         CAPTURE(sign);
@@ -1548,8 +1542,8 @@ TEST_CASE("BC4: each tier comes within its margin of the best endpoints, over ev
         for(const f64 e : optimum) { optimum_total += e; }
         const Image image = make_channel_image(blocks, sign);
         const ChannelCase cc{sign ? Format::BC4_SNORM : Format::BC4_UNORM, 0, 1};
-        for(const Tier tier : slop::all_tiers) {
-            CAPTURE(std::string{slop::tier_name(tier)});
+        for(const Quality tier : slop::all_qualities) {
+            CAPTURE(std::string{slop::to_string(tier)});
             const std::vector<f64> errors = channel_errors(cc, image, tier);
             f64 total = 0;
             std::size_t below = 0;
@@ -1561,7 +1555,7 @@ TEST_CASE("BC4: each tier comes within its margin of the best endpoints, over ev
             }
             CHECK(below == 0);  // nothing beats every byte pair: checks the oracle
             const f64 gap = 10.0 * std::log10(total / optimum_total);
-            MESSAGE(std::string{slop::tier_name(tier)}, (sign ? " snorm" : " unorm"), ": ", gap, " dB over the optimum, ", optimal, " of ", blocks.size(), " blocks optimal");
+            MESSAGE(std::string{slop::to_string(tier)}, (sign ? " snorm" : " unorm"), ": ", gap, " dB over the optimum, ", optimal, " of ", blocks.size(), " blocks optimal");
             for(const Margin& m : margins) {
                 if(m.tier == tier) { CHECK(gap <= m.db); }
             }
@@ -1621,10 +1615,10 @@ TEST_CASE("BC4, BC5 and BC3 alpha: the bytes are those of version 0.4.0") {
             make_channel_image(varied_blocks(rng, sign, 1024), sign)};
         for(const ChannelCase& cc : channel_cases) {
             if(is_signed(cc.format) != sign) { continue; }
-            for(const Tier tier : slop::all_tiers) {
+            for(const Quality tier : slop::all_qualities) {
                 u64 h = 0xcbf29ce484222325ull;
                 for(const Image& image : images) {
-                    std::vector<u8> bytes = encode(cc.format, image, {.tier = tier});
+                    std::vector<u8> bytes = encode(cc.format, image, {.quality = tier});
                     if(cc.format == Format::BC3) {
                         std::vector<u8> alpha;
                         for(std::size_t b = 0; b < bytes.size(); b += 16) { alpha.insert(alpha.end(), bytes.begin() + static_cast<std::ptrdiff_t>(b), bytes.begin() + static_cast<std::ptrdiff_t>(b + 8)); }
@@ -1632,7 +1626,7 @@ TEST_CASE("BC4, BC5 and BC3 alpha: the bytes are those of version 0.4.0") {
                     }
                     h = fnv1a(bytes, h);
                 }
-                const std::string name = format_name(cc.format) + (cc.format == Format::BC3 ? " alpha " : " ") + slop::tier_name(tier);
+                const std::string name = format_name(cc.format) + (cc.format == Format::BC3 ? " alpha " : " ") + slop::to_string(tier);
                 const ChannelGolden* found = nullptr;
                 for(const ChannelGolden& g : channel_golden) {
                     if(name == g.config) { found = &g; }

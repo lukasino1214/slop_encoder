@@ -1,0 +1,17 @@
+# find_package(slop_encoder) gives slop::encoder, the CPU encoder (C++20, no dependencies).
+# find_package(slop_encoder COMPONENTS cuda) also slop::encoder_cuda, the encoders for NVIDIA GPUs, when the installed
+# build has them. It needs the CUDA runtime, which it links statically (CUDA::cudart_static).
+
+@PACKAGE_INIT@
+
+include("${CMAKE_CURRENT_LIST_DIR}/slop_encoder_targets.cmake")
+
+set(slop_encoder_cuda_FOUND FALSE)
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/slop_encoder_cuda_targets.cmake")
+    include(CMakeFindDependencyMacro)
+    find_dependency(CUDAToolkit)
+    include("${CMAKE_CURRENT_LIST_DIR}/slop_encoder_cuda_targets.cmake")
+    set(slop_encoder_cuda_FOUND TRUE)
+endif()
+
+check_required_components(slop_encoder)

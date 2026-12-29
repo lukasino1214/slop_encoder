@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 4.0)
-project(slop_coder VERSION 0.7.0 LANGUAGES C CXX)
+project(slop_encoder VERSION 0.8.0 LANGUAGES C CXX)
 
 include(cmake/warnings.cmake)
 include(cmake/static_analysis.cmake)
@@ -8,10 +8,15 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # No C++20 modules here: skip the dependency scan (it also trips over the clang-cl standard flags).
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
-# Tune for the machine that runs the benchmark. Turn it off to compare encoders at a portable baseline (x86-64-v1).
-option(SLOP_NATIVE "Compile with -march=native" ON)
-option(SLOP_BUILD_BENCH "Build slopbench, the benchmark harness, and its reference encoders" ON)
-option(SLOP_BUILD_TESTS "Build the library's unit tests" ON)
+# As a subproject (add_subdirectory, FetchContent, CPM) slop_encoder builds just the library, for the baseline of the
+# target: a consumer never gets -march=native, the benchmark or the tests unless it asks for them.
+# SLOP_NATIVE tunes for the machine that runs the benchmark. Turn it off to compare encoders at a portable baseline
+# (x86-64-v1); the BC1-BC7 kernels still use AVX2 / AVX-512 where the CPU has them (picked at run time).
+option(SLOP_NATIVE "Compile with -march=native" ${PROJECT_IS_TOP_LEVEL})
+option(SLOP_BUILD_BENCH "Build slopbench, the benchmark harness, and its reference encoders" ${PROJECT_IS_TOP_LEVEL})
+option(SLOP_BUILD_TESTS "Build the library's unit tests" ${PROJECT_IS_TOP_LEVEL})
+option(SLOP_BUILD_EXAMPLES "Build the examples (examples/)" OFF)
+option(SLOP_INSTALL "Generate the install rules and the CMake package slop_encoder" ON)
 option(SLOP_KERNEL_PROFILE "Count time-stamp cycles per stage of the BC1-BC6H kernels (for slopbench kernels; slower)" OFF)
 
 # ---- Code generation -------------------------------------------------------
@@ -35,7 +40,7 @@ endif()
 function(slop_use_cxx26 target)
     if(MSVC OR (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC"))
         if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-            # cxx_std_20 from slop::coder adds -std:c++20; the later C++26 flag wins.
+            # cxx_std_20 from slop::encoder adds -std:c++20; the later C++26 flag wins.
             target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/clang:-std=c++26 -Wno-unused-command-line-argument>)
         else()
             target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/std:c++latest>)
@@ -46,7 +51,8 @@ function(slop_use_cxx26 target)
 endfunction()
 
 # ---- The library -----------------------------------------------------------
-# No allocation, no threads: <slop/bc.hpp> is the whole interface. The one dependency, xsimd, is private.
+# No allocation, no threads: <slop/slop.hpp> is the whole interface. The one dependency, xsimd, is private.
+include(GNUInstallDirs)
 include(cmake/xsimd.cmake)
 
 # The BC1-BC3 colour encoder, the BC4/BC5 channel encoder (also BC3's alpha), the BC6H encoder and the BC7 encoder are
@@ -120,7 +126,10 @@ foreach(isa sse42 avx2 avxvnni avx512 avx512vnni default)
     endif()
 endforeach()
 
-add_library(slop_coder STATIC
+# The library's objects, compiled once: slop::encoder is made from them, and the tests and slopbench kernels, which call
+# the internal entry points (src/*.hpp), link them directly. So those work with a shared slop::encoder too, which
+# exports only the public interface.
+add_library(slop_encoder_objects OBJECT
     "src/api.cpp"
     "src/kernel_isa.cpp"
     "src/bc1.cpp"
@@ -129,25 +138,42 @@ add_library(slop_coder STATIC
     "src/bc6h.cpp"
     "src/bc7.cpp"
 )
-add_library(slop::coder ALIAS slop_coder)
-target_include_directories(slop_coder PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>" PRIVATE "src")
-target_compile_features(slop_coder PUBLIC cxx_std_20)
-target_compile_definitions(slop_coder PRIVATE SLOP_KERNELS_X86=${SLOP_KERNELS_X86} ${SLOP_KERNEL_DEFINITIONS})
-target_link_libraries(slop_coder PRIVATE slop_xsimd)
+# The generated <slop/version.hpp>.
+configure_file("include/slop/version.hpp.in" "${PROJECT_BINARY_DIR}/include/slop/version.hpp" @ONLY)
+target_include_directories(slop_encoder_objects
+    PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>" "$<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/include>"
+    PRIVATE "src")
+target_compile_features(slop_encoder_objects PUBLIC cxx_std_20)
+target_compile_definitions(slop_encoder_objects PRIVATE SLOP_KERNELS_X86=${SLOP_KERNELS_X86} ${SLOP_KERNEL_DEFINITIONS})
+target_link_libraries(slop_encoder_objects PRIVATE "$<BUILD_INTERFACE:slop_xsimd>")
 if(SLOP_KERNEL_PROFILE)
-    target_compile_definitions(slop_coder PUBLIC "$<BUILD_INTERFACE:SLOP_KERNEL_PROFILE=1>")
+    target_compile_definitions(slop_encoder_objects PUBLIC "$<BUILD_INTERFACE:SLOP_KERNEL_PROFILE=1>")
 endif()
 # No fused multiply-add: an FMA rounds once where a multiply and an add round twice, and not every instruction set has
 # one, so contracting would make the output depend on the instruction set. (MSVC does not contract by default.)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
-    target_compile_options(slop_coder PRIVATE /clang:-ffp-contract=off)
+    target_compile_options(slop_encoder_objects PRIVATE /clang:-ffp-contract=off)
 elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-    target_compile_options(slop_coder PRIVATE -ffp-contract=off)
+    target_compile_options(slop_encoder_objects PRIVATE -ffp-contract=off)
 endif()
-slop_use_cxx26(slop_coder)
-set_project_warnings(slop_coder)
+slop_use_cxx26(slop_encoder_objects)
+set_project_warnings(slop_encoder_objects)
 
-# The encoders on NVIDIA GPUs (slop::cuda), when SLOP_CUDA is on.
+# slop::encoder: static by default, shared with BUILD_SHARED_LIBS (then only the public interface, SLOP_API, is exported).
+add_library(slop_encoder $<TARGET_OBJECTS:slop_encoder_objects>)
+add_library(slop::encoder ALIAS slop_encoder)
+target_include_directories(slop_encoder PUBLIC
+    "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>" "$<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/include>" "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+target_compile_features(slop_encoder PUBLIC cxx_std_20)
+set_target_properties(slop_encoder PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR} EXPORT_NAME encoder)
+get_target_property(_slop_type slop_encoder TYPE)
+if(_slop_type STREQUAL "SHARED_LIBRARY")
+    set_target_properties(slop_encoder_objects PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+    target_compile_definitions(slop_encoder_objects PRIVATE SLOP_SHARED SLOP_BUILDING)
+    target_compile_definitions(slop_encoder INTERFACE SLOP_SHARED)
+endif()
+
+# The encoders on NVIDIA GPUs (slop::encoder_cuda), when SLOP_CUDA is on.
 include(cmake/cuda.cmake)
 
 if(SLOP_BUILD_BENCH OR SLOP_BUILD_TESTS)
@@ -212,7 +238,7 @@ if(SLOP_BUILD_BENCH)
     )
 
     target_link_libraries(slopbench PRIVATE
-        slop::coder
+        slop_encoder_objects
         libassert::assert
         fmt::fmt
         cxxopts::cxxopts
@@ -224,7 +250,7 @@ if(SLOP_BUILD_BENCH)
     # slopbench gpu: the CUDA encoders.
     if(SLOP_CUDA)
         target_sources(slopbench PRIVATE "bench/run/gpu_runner.cpp")
-        target_link_libraries(slopbench PRIVATE slop::cuda CUDA::cudart_static)
+        target_link_libraries(slopbench PRIVATE slop::encoder_cuda CUDA::cudart_static)
         target_include_directories(slopbench SYSTEM PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
         target_compile_definitions(slopbench PRIVATE SLOPBENCH_CUDA=1)
     endif()
@@ -239,7 +265,7 @@ if(SLOP_BUILD_TESTS)
     add_executable(slop_tests "tests/slop_tests.cpp")
     set_project_warnings(slop_tests)
     slop_use_cxx26(slop_tests)
-    target_link_libraries(slop_tests PRIVATE slop::coder slop_bcdec)
+    target_link_libraries(slop_tests PRIVATE slop::encoder slop_bcdec)
     target_include_directories(slop_tests SYSTEM PRIVATE "${doctest_SOURCE_DIR}")
     target_compile_definitions(slop_tests PRIVATE NOMINMAX)
     add_test(NAME slop_tests COMMAND slop_tests)
@@ -249,7 +275,7 @@ if(SLOP_BUILD_TESTS)
     add_executable(slop_kernel_tests "tests/kernel_tests.cpp")
     set_project_warnings(slop_kernel_tests)
     slop_use_cxx26(slop_kernel_tests)
-    target_link_libraries(slop_kernel_tests PRIVATE slop::coder)
+    target_link_libraries(slop_kernel_tests PRIVATE slop_encoder_objects)
     target_include_directories(slop_kernel_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_include_directories(slop_kernel_tests SYSTEM PRIVATE "${doctest_SOURCE_DIR}")
     target_compile_definitions(slop_kernel_tests PRIVATE NOMINMAX)
@@ -271,7 +297,7 @@ if(SLOP_BUILD_TESTS)
             "tests/cuda_bc7_tests.cpp")
         set_project_warnings(slop_cuda_tests)
         slop_use_cxx26(slop_cuda_tests)
-        target_link_libraries(slop_cuda_tests PRIVATE slop::cuda CUDA::cudart_static)
+        target_link_libraries(slop_cuda_tests PRIVATE slop::encoder_cuda slop_encoder_objects CUDA::cudart_static)
         target_include_directories(slop_cuda_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
         target_include_directories(slop_cuda_tests SYSTEM PRIVATE "${doctest_SOURCE_DIR}" ${CUDAToolkit_INCLUDE_DIRS})
         target_compile_definitions(slop_cuda_tests PRIVATE NOMINMAX)
@@ -286,7 +312,7 @@ if(SLOP_BUILD_TESTS)
     add_executable(slop_bc6h_tests "tests/bc6h_tests.cpp")
     set_project_warnings(slop_bc6h_tests)
     slop_use_cxx26(slop_bc6h_tests)
-    target_link_libraries(slop_bc6h_tests PRIVATE slop::coder slop_bcdec)
+    target_link_libraries(slop_bc6h_tests PRIVATE slop_encoder_objects slop_bcdec)
     target_include_directories(slop_bc6h_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_include_directories(slop_bc6h_tests SYSTEM PRIVATE "${doctest_SOURCE_DIR}")
     target_compile_definitions(slop_bc6h_tests PRIVATE NOMINMAX)
@@ -295,7 +321,7 @@ if(SLOP_BUILD_TESTS)
     add_executable(slop_bc7_tests "tests/bc7_tests.cpp")
     set_project_warnings(slop_bc7_tests)
     slop_use_cxx26(slop_bc7_tests)
-    target_link_libraries(slop_bc7_tests PRIVATE slop::coder slop_bcdec)
+    target_link_libraries(slop_bc7_tests PRIVATE slop_encoder_objects slop_bcdec)
     target_include_directories(slop_bc7_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_include_directories(slop_bc7_tests SYSTEM PRIVATE "${doctest_SOURCE_DIR}")
     target_compile_definitions(slop_bc7_tests PRIVATE NOMINMAX)
@@ -309,20 +335,52 @@ if(SLOP_BUILD_TESTS)
         find_program(SLOP_LLVM_OBJDUMP NAMES llvm-objdump HINTS "${_slop_compiler_dir}")
         if(SLOP_LLVM_NM AND SLOP_LLVM_OBJDUMP)
             add_test(NAME slop_kernel_objects COMMAND "${CMAKE_COMMAND}" "-DNM=${SLOP_LLVM_NM}" "-DOBJDUMP=${SLOP_LLVM_OBJDUMP}"
-                "-DOBJECTS=$<JOIN:$<TARGET_OBJECTS:slop_coder>,|>" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_kernel_objects.cmake")
+                "-DOBJECTS=$<JOIN:$<TARGET_OBJECTS:slop_encoder_objects>,|>" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_kernel_objects.cmake")
         else()
             message(WARNING "No llvm-nm and llvm-objdump: the test slop_kernel_objects is not run.")
         endif()
     endif()
 
-    # The public header must compile as plain C++20, with nothing newer and no extensions.
+    # The public headers must compile as plain C++20, with nothing newer and no extensions.
     add_executable(slop_api_cxx20 "tests/api_cxx20.cpp")
     set_target_properties(slop_api_cxx20 PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
     set_project_warnings(slop_api_cxx20)
-    target_link_libraries(slop_api_cxx20 PRIVATE slop::coder)
+    target_link_libraries(slop_api_cxx20 PRIVATE slop::encoder)
     add_test(NAME api_cxx20 COMMAND slop_api_cxx20)
 endif()
 
 if(SLOP_BUILD_BENCH)
     add_test(NAME slopbench_selftest COMMAND slopbench selftest)
+endif()
+
+# ---- Examples ----------------------------------------------------------------
+if(SLOP_BUILD_EXAMPLES)
+    add_subdirectory(examples)
+endif()
+
+# ---- Install and the CMake package -------------------------------------------
+# find_package(slop_encoder) gives slop::encoder, and slop::encoder_cuda when it was built (the component cuda).
+if(SLOP_INSTALL)
+    include(CMakePackageConfigHelpers)
+    set(SLOP_CMAKE_DIR "${CMAKE_INSTALL_LIBDIR}/cmake/slop_encoder")
+    install(TARGETS slop_encoder EXPORT slop_encoder_targets
+        ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+        LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+        RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    install(FILES "include/slop/slop.hpp" "include/slop/types.hpp" "include/slop/encode.hpp" "include/slop/export.hpp"
+        "${PROJECT_BINARY_DIR}/include/slop/version.hpp" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/slop")
+    install(EXPORT slop_encoder_targets NAMESPACE slop:: DESTINATION "${SLOP_CMAKE_DIR}")
+    if(SLOP_CUDA)
+        install(TARGETS slop_encoder_cuda EXPORT slop_encoder_cuda_targets
+            ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+            LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+            RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+        install(FILES "include/slop/gpu.hpp" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/slop")
+        install(EXPORT slop_encoder_cuda_targets NAMESPACE slop:: DESTINATION "${SLOP_CMAKE_DIR}")
+    endif()
+    configure_package_config_file("cmake/slop_encoderConfig.cmake.in" "${PROJECT_BINARY_DIR}/slop_encoderConfig.cmake"
+        INSTALL_DESTINATION "${SLOP_CMAKE_DIR}")
+    write_basic_package_version_file("${PROJECT_BINARY_DIR}/slop_encoderConfigVersion.cmake" COMPATIBILITY SameMinorVersion)
+    install(FILES "${PROJECT_BINARY_DIR}/slop_encoderConfig.cmake" "${PROJECT_BINARY_DIR}/slop_encoderConfigVersion.cmake"
+        DESTINATION "${SLOP_CMAKE_DIR}")
 endif()

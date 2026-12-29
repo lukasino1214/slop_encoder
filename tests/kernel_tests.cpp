@@ -123,8 +123,8 @@ TEST_CASE("transparent and solid blocks among others") {
         pixels[7 * 16 + i] = rgba(90, 90, 200, i % 2 == 0 ? 255 : 10);
     }
     for(const Isa isa : available_isas()) {
-        for(const Tier tier : all_tiers) {
-            INFO(std::string{slop::tier_name(tier)} << ", " << std::string{isa_name(isa)});
+        for(const Quality tier : all_qualities) {
+            INFO(std::string{slop::to_string(tier)} << ", " << std::string{isa_name(isa)});
             Config bc1_alpha{tier, false, true, 128, Weighting::Uniform};
             const std::vector<u8> out = encode(isa, pixels.data(), count, params_of(bc1_alpha));
             // No counted pixel: both endpoints 0 and every index 3 (transparent black).
@@ -236,8 +236,8 @@ TEST_CASE("channel kernels: interleaved output and solid blocks") {
     // Block 5: R solid 77, A solid 255.
     for(u32 i = 0; i < 16; ++i) { pixels[5 * 16 + i] = 77u | (0xFFu << 24); }
     for(const Isa isa : available_isas()) {
-        for(const Tier tier : all_tiers) {
-            INFO(std::string{slop::tier_name(tier)} << ", " << std::string{isa_name(isa)});
+        for(const Quality tier : all_qualities) {
+            INFO(std::string{slop::to_string(tier)} << ", " << std::string{isa_name(isa)});
             // BC5's layout: R in bytes 0..7, G in bytes 8..15 of each 16, written by two calls with stride 16.
             std::vector<u8> bc5(static_cast<std::size_t>(count) * 16, 0xCD);
             const ChannelParams params = make_channel_params(tier, false);
@@ -304,7 +304,7 @@ TEST_CASE("channel kernels: no tier ends with a larger error than Realtime's or 
     for(const Isa isa : available_isas()) {
         INFO(std::string{isa_name(isa)});
         std::vector<std::vector<u8>> out;
-        for(const Tier tier : all_tiers) { out.push_back(encode(isa, pixels.data(), count, {tier, false, 0})); }
+        for(const Quality tier : all_qualities) { out.push_back(encode(isa, pixels.data(), count, {tier, false, 0})); }
         u32 worse = 0;
         for(u32 b = 0; b < count; ++b) {
             const u32* block = &pixels[static_cast<std::size_t>(b) * 16];
@@ -345,10 +345,10 @@ TEST_CASE("channel kernels: BC5's pair entry gives the bytes of two single-chann
     const std::vector<u32> pixels = make_channel_blocks(300, 13);
     const u32 count = static_cast<u32>(pixels.size() / 16);
     for(const Isa isa : available_isas()) {
-        for(const Tier tier : all_tiers) {
+        for(const Quality tier : all_qualities) {
             for(const bool snorm : {false, true}) {
                 for(const std::size_t stride : {std::size_t{16}, std::size_t{24}}) {
-                    INFO(std::string{slop::tier_name(tier)} << (snorm ? " snorm, " : " unorm, ") << std::string{isa_name(isa)} << ", stride " << stride);
+                    INFO(std::string{slop::to_string(tier)} << (snorm ? " snorm, " : " unorm, ") << std::string{isa_name(isa)} << ", stride " << stride);
                     const ChannelParams params = make_channel_params(tier, snorm);
                     std::vector<u8> two(static_cast<std::size_t>(count) * stride, 0xCD);
                     bc4::encode_channel_blocks_with(isa, pixels.data(), count, 0, params, two.data(), stride);

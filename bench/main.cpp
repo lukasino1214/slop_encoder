@@ -9,7 +9,7 @@
 #include <image/image.hpp>
 #include <platform/platform.hpp>
 
-#include <slop/bc.hpp>
+#include <slop/slop.hpp>
 
 #include <cxxopts.hpp>
 #include <fmt/ranges.h>
@@ -478,7 +478,7 @@ namespace {
         RunOptions options;
         if(!parse_selection(args, options)) { return 1; }
         for(const auto& preset : options.presets) {
-            if(std::ranges::none_of(slop::all_tiers, [&preset](slop::Tier tier) { return preset == slop::tier_name(tier); })) {
+            if(std::ranges::none_of(slop::all_qualities, [&preset](slop::Quality tier) { return preset == slop::to_string(tier); })) {
                 fmt::println(stderr, "unknown preset '{}' (realtime, fast, balanced, high, production)", preset);
                 return 1;
             }

@@ -34,7 +34,7 @@ namespace slop::detail {
     // the hill climbs included, with one block per vector lane. Without them (an x86-64 CPU without SSE4.2), the same
     // encoder runs a block at a time (src/bc7.cpp). Both give the same bytes.
     struct Bc7Params {
-        Tier tier = Tier::Realtime;
+        Quality tier = Quality::Realtime;
         std::array<f32, 4> weights = {1, 1, 1, 1};  // RGBA; the encoder uses usable_weight() of each
         u8 mode_mask = 0xFF;                        // bit m: mode m may be used; 0 means every mode
     };
@@ -87,7 +87,7 @@ namespace slop::detail {
         // What the kernels read: plain values, as the kernels call no function of a shared type. root_w are the square
         // roots of the weights (for the principal axes), taken here; mask is the mode mask with 0 made 0xFF.
         struct KernelParams {
-            Tier tier = Tier::Realtime;
+            Quality tier = Quality::Realtime;
             u32 mask = 0xFF;
             f32 w[4] = {1, 1, 1, 1};
             f32 root_w[4] = {1, 1, 1, 1};

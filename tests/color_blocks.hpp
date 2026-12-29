@@ -13,10 +13,10 @@
 
 namespace slop_test {
     using namespace slop::detail;
-    using slop::Tier;
+    using slop::Quality;
     namespace bc1 = slop::detail::bc1;
 
-    inline constexpr std::array all_tiers = {Tier::Realtime, Tier::Fast, Tier::Balanced, Tier::High, Tier::Production};
+    inline constexpr std::array all_qualities = {Quality::Realtime, Quality::Fast, Quality::Balanced, Quality::High, Quality::Production};
 
     struct Lcg {
         u32 state;
@@ -75,7 +75,7 @@ namespace slop_test {
     enum class Weighting : u8 { Uniform, Perceptual, Int121, Int565, Int888 };
 
     struct Config {
-        Tier tier;
+        Quality tier;
         bool four_color_only;
         bool allow_three_color;
         u8 alpha_threshold;
@@ -94,13 +94,13 @@ namespace slop_test {
     }
 
     inline auto describe(const Config& c) -> std::string {
-        return std::string{slop::tier_name(c.tier)} + (c.four_color_only ? " bc3" : " bc1") + (c.allow_three_color ? "" : " no3") +
+        return std::string{slop::to_string(c.tier)} + (c.four_color_only ? " bc3" : " bc1") + (c.allow_three_color ? "" : " no3") +
             " alpha " + std::to_string(c.alpha_threshold) + " " + weighting_name(c.weighting);
     }
 
     inline auto all_configs() -> std::vector<Config> {
         std::vector<Config> configs;
-        for(const Tier tier : all_tiers) {
+        for(const Quality tier : all_qualities) {
             for(const Weighting weighting : {Weighting::Uniform, Weighting::Perceptual}) {
                 configs.push_back({tier, true, true, 0, weighting});
                 for(const bool allow3 : {true, false}) {

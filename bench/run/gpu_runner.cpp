@@ -3,11 +3,7 @@
 #include <platform/platform.hpp>
 #include <run/measure.hpp>
 
-#include <slop/bc1_cuda.hpp>
-#include <slop/bc23_cuda.hpp>
-#include <slop/bc45_cuda.hpp>
-#include <slop/bc6h_cuda.hpp>
-#include <slop/bc7_cuda.hpp>
+#include <slop/gpu.hpp>
 
 #include <cuda_runtime_api.h>
 #include <nvml.h>
@@ -128,7 +124,7 @@ namespace slopbench {
             cudaEvent_t after = nullptr;
             cudaError_t error = cudaSuccess;
 
-            DeviceJob(const slop::Surface& surface, usize block_bytes) {
+            DeviceJob(const slop::ImageView& surface, usize block_bytes) {
                 const usize bytes = surface.row_pitch * surface.height;
                 check(cudaMalloc(&pixels, bytes)) && check(cudaMalloc(&blocks, block_bytes)) && check(cudaMemcpy(pixels, surface.pixels, bytes, cudaMemcpyHostToDevice)) &&
                     check(cudaStreamCreate(&stream)) && check(cudaEventCreate(&before)) && check(cudaEventCreate(&after));
@@ -151,45 +147,9 @@ namespace slopbench {
             }
         };
 
-        // The CUDA encoder of each format.
-        struct Encoders {
-            slop::gpu::Bc1Encoder bc1;
-            slop::gpu::Bc23Encoder bc23;
-            slop::gpu::Bc45Encoder bc45;
-            slop::gpu::Bc6hEncoder bc6h;
-            slop::gpu::Bc7Encoder bc7;
+        // One CUDA encoder for every format, so the working memory of the largest stays allocated across images.
+        using Encoders = slop::gpu::Encoder;
 
-            auto encode(slop::Format format, const slop::Surface& surface, std::span<u8> out, const slop::EncodeOptions& options) -> slop::Status {
-                switch(format) {
-                case slop::Format::BC1: return bc1.encode(surface, out, options);
-                case slop::Format::BC2:
-                case slop::Format::BC3: return bc23.encode(format, surface, out, options);
-                case slop::Format::BC6H_UF16: return bc6h.encode(format, surface, out, options);
-                case slop::Format::BC7: return bc7.encode(surface, out, options);
-                default: return bc45.encode(format, surface, out, options);
-                }
-            }
-            auto encode_device(slop::Format format, const slop::Surface& surface, std::span<u8> out, const slop::EncodeOptions& options, cudaStream_t stream) -> slop::Status {
-                switch(format) {
-                case slop::Format::BC1: return bc1.encode_device(surface, out, options, stream);
-                case slop::Format::BC2:
-                case slop::Format::BC3: return bc23.encode_device(format, surface, out, options, stream);
-                case slop::Format::BC6H_UF16: return bc6h.encode_device(format, surface, out, options, stream);
-                case slop::Format::BC7: return bc7.encode_device(surface, out, options, stream);
-                default: return bc45.encode_device(format, surface, out, options, stream);
-                }
-            }
-            [[nodiscard]] auto last_error_text(slop::Format format) const -> std::string {
-                switch(format) {
-                case slop::Format::BC1: return bc1.last_error_text();
-                case slop::Format::BC2:
-                case slop::Format::BC3: return bc23.last_error_text();
-                case slop::Format::BC6H_UF16: return bc6h.last_error_text();
-                case slop::Format::BC7: return bc7.last_error_text();
-                default: return bc45.last_error_text();
-                }
-            }
-        };
         auto slop_format(BcFormat format) -> slop::Format {
             switch(format) {
             case BcFormat::BC2: return slop::Format::BC2;
@@ -202,11 +162,13 @@ namespace slopbench {
             }
         }
 
-        // The blocks of the CPU encoder, on every core.
-        auto cpu_blocks(slop::Format format, const slop::Surface& surface, const slop::EncodeOptions& options) -> std::vector<u8> {
+        // The blocks of the CPU encoder, on every core: bands of 8 block rows, each an image of its own (a band whose first row
+        // is a multiple of 4 gives that slice of the whole image's blocks).
+        auto cpu_blocks(slop::Format format, const slop::ImageView& surface, const slop::EncodeOptions& options) -> std::vector<u8> {
             std::vector<u8> out(slop::compressed_size(format, surface.width, surface.height));
             const u32 rows = slop::blocks_for(surface.height);
             const usize row_bytes = out.size() / rows;
+            const usize pitch = surface.row_pitch != 0 ? surface.row_pitch : usize{surface.width} * (surface.type == slop::PixelType::RGBA16_FLOAT ? 8 : 4);
             constexpr u32 band = 8;
             std::atomic<u32> next = 0;
             {
@@ -215,7 +177,10 @@ namespace slopbench {
                     threads.emplace_back([&] {
                         for(u32 row = next.fetch_add(band); row < rows; row = next.fetch_add(band)) {
                             const u32 count = std::min(band, rows - row);
-                            (void)slop::encode_rows(format, surface, row, count, std::span{out}.subspan(row * row_bytes, count * row_bytes), options);
+                            slop::ImageView part = surface;
+                            part.pixels = s_cast<const u8*>(surface.pixels) + usize{row} * 4 * pitch;
+                            part.height = std::min(count * 4, surface.height - row * 4);
+                            (void)slop::encode(format, part, std::span{out}.subspan(row * row_bytes, count * row_bytes), options);
                         }
                     });
                 }
@@ -223,7 +188,7 @@ namespace slopbench {
             return out;
         }
 
-        auto run_gpu_job(const CorpusImage& image, const Source& source, BcFormat bc_format, slop::Tier tier, bool perceptual, Encoders& encoder, const RunOptions& options, const GpuInfo& gpu,
+        auto run_gpu_job(const CorpusImage& image, const Source& source, BcFormat bc_format, slop::Quality tier, bool perceptual, Encoders& encoder, const RunOptions& options, const GpuInfo& gpu,
             const GpuRunCallbacks& callbacks, bool& matches) -> std::expected<GpuResult, std::string> {
             const slop::Format format = slop_format(bc_format);
             GpuResult result;
@@ -233,22 +198,22 @@ namespace slopbench {
             result.height = source.height;
             result.format = bc_format;
             result.encoder = "slop_cuda";
-            result.preset = slop::tier_name(tier);
+            result.preset = slop::to_string(tier);
             result.perceptual = perceptual;
             result.device = gpu.name;
             result.cpu = options.cpu;
 
-            const slop::Surface surface = bc_format == BcFormat::BC6H ?
-                slop::Surface{.pixels = source.hdr_half.data.data(), .width = source.hdr_half.width, .height = source.hdr_half.height, .row_pitch = source.hdr_half.row_pitch_bytes(), .type = slop::PixelType::RGBA16_FLOAT} :
-                slop::Surface{.pixels = source.ldr.data.data(), .width = source.ldr.width, .height = source.ldr.height, .row_pitch = source.ldr.row_pitch_bytes()};
+            const slop::ImageView surface = bc_format == BcFormat::BC6H ?
+                slop::ImageView{.pixels = source.hdr_half.data.data(), .width = source.hdr_half.width, .height = source.hdr_half.height, .row_pitch = source.hdr_half.row_pitch_bytes(), .type = slop::PixelType::RGBA16_FLOAT} :
+                slop::ImageView{.pixels = source.ldr.data.data(), .width = source.ldr.width, .height = source.ldr.height, .row_pitch = source.ldr.row_pitch_bytes()};
             slop::EncodeOptions encode_options;
-            encode_options.tier = tier;
+            encode_options.quality = tier;
             encode_options.metric = perceptual ? slop::ErrorMetric::Perceptual : slop::ErrorMetric::Uniform;
             // As for the CPU encoder (bench/encoders/slop.cpp): the alpha of a source without any does not count.
-            if(bc_format == BcFormat::BC7 && !source.has_alpha) { encode_options.channel_weights[3] = 0.0f; }
+            if(bc_format == BcFormat::BC7 && !source.has_alpha) { encode_options.ignore_alpha = true; }
             const f64 mpix = s_cast<f64>(source.width) * source.height / 1e6;
             const auto cuda = [](cudaError_t status) { return std::unexpected{fmt::format("CUDA: {}", cudaGetErrorString(status))}; };
-            const auto failed = [&encoder, format](slop::Status status) { return std::unexpected{fmt::format("{} ({})", slop::status_text(status), encoder.last_error_text(format))}; };
+            const auto failed = [&encoder](slop::Status status) { return std::unexpected{fmt::format("{} ({})", slop::to_string(status), encoder.last_error_text())}; };
 
             // Wall: host to host, one blocking call at a time.
             std::vector<u8> blocks(slop::compressed_size(format, surface.width, surface.height));
@@ -271,18 +236,17 @@ namespace slopbench {
             // GPU: device to device, a device sync before and after.
             DeviceJob job{surface, blocks.size()};
             if(job.error != cudaSuccess) { return cuda(job.error); }
-            slop::Surface device_surface = surface;
-            device_surface.pixels = job.pixels;
-            const std::span device_blocks{s_cast<u8*>(job.blocks), blocks.size()};
+            const slop::gpu::DeviceImageView device_surface{.pixels = job.pixels, .width = surface.width, .height = surface.height, .row_pitch = surface.row_pitch, .type = surface.type};
+            const slop::gpu::DeviceBuffer device_blocks{.data = job.blocks, .size = blocks.size()};
             for(u32 i = 0; i < gpu_warmup_encodes; ++i) {
-                if(const auto status = encoder.encode_device(format, device_surface, device_blocks, encode_options, job.stream); status != slop::Status::Ok) { return failed(status); }
+                if(const auto status = encoder.encode_async(format, device_surface, device_blocks, encode_options, job.stream); status != slop::Status::Ok) { return failed(status); }
             }
             std::vector<f64> times;
             total = 0;
             while(keep_going(times.size(), total, options)) {
                 if(const auto status = cudaDeviceSynchronize(); status != cudaSuccess) { return cuda(status); }
                 const auto start = Clock::now();
-                const auto encoded = encoder.encode_device(format, device_surface, device_blocks, encode_options, job.stream);
+                const auto encoded = encoder.encode_async(format, device_surface, device_blocks, encode_options, job.stream);
                 const auto synced = cudaDeviceSynchronize();
                 const f64 seconds = std::chrono::duration<f64>(Clock::now() - start).count();
                 if(encoded != slop::Status::Ok) { return failed(encoded); }
@@ -298,7 +262,7 @@ namespace slopbench {
             for(u32 i = 0; i < options.min_runs; ++i) {
                 f32 ms = 0;
                 job.check(cudaEventRecord(job.before, job.stream));
-                const auto status = encoder.encode_device(format, device_surface, device_blocks, encode_options, job.stream);
+                const auto status = encoder.encode_async(format, device_surface, device_blocks, encode_options, job.stream);
                 if(status != slop::Status::Ok) { return failed(status); }
                 if(!(job.check(cudaEventRecord(job.after, job.stream)) && job.check(cudaEventSynchronize(job.after)) && job.check(cudaEventElapsedTime(&ms, job.before, job.after)))) {
                     return cuda(job.error);
@@ -361,7 +325,7 @@ namespace slopbench {
         struct GpuJob {
             usize image = 0;
             BcFormat format = {};
-            slop::Tier tier = {};
+            slop::Quality tier = {};
             bool perceptual = false;
         };
         std::vector<GpuJob> jobs;
@@ -372,8 +336,8 @@ namespace slopbench {
             for(const BcFormat format : category.formats) {
                 if(!selected(options.formats, format)) { continue; }
                 const bool has_colours = format == BcFormat::BC1 || format == BcFormat::BC2 || format == BcFormat::BC3 || format == BcFormat::BC7;
-                for(const slop::Tier tier : slop::all_tiers) {
-                    if(!selected(options.presets, std::string{slop::tier_name(tier)})) { continue; }
+                for(const slop::Quality tier : slop::all_qualities) {
+                    if(!selected(options.presets, std::string{slop::to_string(tier)})) { continue; }
                     if(options.uniform) { jobs.push_back({.image = index, .format = format, .tier = tier, .perceptual = false}); }
                     if(options.perceptual && category.srgb && has_colours) { jobs.push_back({.image = index, .format = format, .tier = tier, .perceptual = true}); }
                 }
@@ -392,7 +356,7 @@ namespace slopbench {
             bool matches = true;
             auto result = run_gpu_job(image, *source, job.format, job.tier, job.perceptual, encoders, options, gpu, callbacks, matches);
             if(!result) {
-                callbacks.note(fmt::format("{} {} {} failed: {}", image.name, format_info(job.format).name, slop::tier_name(job.tier), result.error()));
+                callbacks.note(fmt::format("{} {} {} failed: {}", image.name, format_info(job.format).name, slop::to_string(job.tier), result.error()));
                 ++run.failures;
                 continue;
             }

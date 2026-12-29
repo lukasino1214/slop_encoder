@@ -31,7 +31,7 @@ namespace slop::detail {
     // (src/bc6h.cpp). Both give the same bytes.
     struct Bc6hParams {
         bool is_signed = false;
-        Tier tier = Tier::Realtime;
+        Quality tier = Quality::Realtime;
         std::array<f32, 3> weights = {1, 1, 1};  // per channel, finite and >= 0
     };
 
@@ -67,7 +67,7 @@ namespace slop::detail {
         // roots of the weights (for the principal axes), taken here; weighted: some weight is not 1.
         struct KernelParams {
             bool is_signed = false;
-            Tier tier = Tier::Realtime;
+            Quality tier = Quality::Realtime;
             bool weighted = false;
             f32 w[3] = {1, 1, 1};
             f32 root_w[3] = {1, 1, 1};

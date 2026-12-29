@@ -8,11 +8,7 @@
 
 #include "color_blocks.hpp"
 
-#include <slop/bc1_cuda.hpp>
-#include <slop/bc23_cuda.hpp>
-#include <slop/bc45_cuda.hpp>
-#include <slop/bc6h_cuda.hpp>
-#include <slop/bc7_cuda.hpp>
+#include <slop/gpu.hpp>
 
 #include <cuda_runtime_api.h>
 
@@ -31,7 +27,7 @@ namespace slop_test {
         std::size_t pitch = 0;
         slop::PixelType type = slop::PixelType::RGBA8_UNORM;
 
-        [[nodiscard]] auto surface() const -> slop::Surface { return {.pixels = bytes.data(), .width = width, .height = height, .row_pitch = pitch, .type = type}; }
+        [[nodiscard]] auto view() const -> slop::ImageView { return {.pixels = bytes.data(), .width = width, .height = height, .row_pitch = pitch, .type = type}; }
     };
 
     // Blocks of 16 pixels as an image of `columns` blocks per row, cropped to width x height (0: every block; repeated where there
@@ -61,9 +57,9 @@ namespace slop_test {
     // A configuration's options, for the public interface.
     inline auto options_of(const Config& c) -> slop::EncodeOptions {
         slop::EncodeOptions o;
-        o.tier = c.tier;
-        o.bc1_allow_three_color = c.allow_three_color;
-        o.bc1_alpha_threshold = c.alpha_threshold;
+        o.quality = c.tier;
+        o.bc1.allow_three_color = c.allow_three_color;
+        o.bc1.alpha_threshold = c.alpha_threshold;
         switch(c.weighting) {
         case Weighting::Uniform: break;
         case Weighting::Perceptual: o.metric = slop::ErrorMetric::Perceptual; break;
@@ -74,18 +70,23 @@ namespace slop_test {
         return o;
     }
 
-    // The CPU encoder's blocks, on as many threads as there are.
-    inline auto cpu_encode(const slop::Surface& surface, const slop::EncodeOptions& options, slop::Format format = slop::Format::BC1) -> std::vector<u8> {
+    // The CPU encoder's blocks, on as many threads as there are: bands of 16 block rows, each a view of its own (a band whose
+    // first row is a multiple of 4 gives that slice of the whole image's blocks).
+    inline auto cpu_encode(const slop::ImageView& surface, const slop::EncodeOptions& options, slop::Format format = slop::Format::BC1) -> std::vector<u8> {
         std::vector<u8> out(slop::compressed_size(format, surface.width, surface.height));
         const u32 rows = slop::blocks_for(surface.height);
         const std::size_t row_bytes = out.size() / rows;
+        const std::size_t pitch = surface.row_pitch != 0 ? surface.row_pitch : static_cast<std::size_t>(surface.width) * pixel_bytes(surface.type);
         const u32 step = 16;
         std::atomic<u32> next = 0;
         std::atomic<bool> good = true;
         const auto work = [&] {
             for(u32 row = next.fetch_add(step); row < rows; row = next.fetch_add(step)) {
                 const u32 count = std::min(step, rows - row);
-                if(slop::encode_rows(format, surface, row, count, std::span(out).subspan(row * row_bytes, count * row_bytes), options) != slop::Status::Ok) { good = false; }
+                slop::ImageView band = surface;
+                band.pixels = static_cast<const u8*>(surface.pixels) + static_cast<std::size_t>(row) * 4 * pitch;
+                band.height = std::min(count * 4, surface.height - row * 4);
+                if(slop::encode(format, band, std::span(out).subspan(row * row_bytes, count * row_bytes), options) != slop::Status::Ok) { good = false; }
             }
         };
         std::vector<std::jthread> threads;
@@ -96,42 +97,23 @@ namespace slop_test {
         return out;
     }
 
-    // Both encoders with the same arguments.
-    inline auto host_path(slop::gpu::Bc1Encoder& encoder, slop::Format, const slop::Surface& surface, std::span<u8> out, const slop::EncodeOptions& options) -> slop::Status {
-        return encoder.encode(surface, out, options);
+    // An image or blocks in device memory, for encode_async.
+    inline auto device_view(const slop::ImageView& image) -> slop::gpu::DeviceImageView {
+        return {.pixels = image.pixels, .width = image.width, .height = image.height, .row_pitch = image.row_pitch, .type = image.type};
     }
-    inline auto host_path(slop::gpu::Bc23Encoder& encoder, slop::Format format, const slop::Surface& surface, std::span<u8> out, const slop::EncodeOptions& options) -> slop::Status {
-        return encoder.encode(format, surface, out, options);
-    }
-    inline auto host_path(slop::gpu::Bc45Encoder& encoder, slop::Format format, const slop::Surface& surface, std::span<u8> out, const slop::EncodeOptions& options) -> slop::Status {
-        return encoder.encode(format, surface, out, options);
-    }
-    inline auto device_path(slop::gpu::Bc1Encoder& encoder, slop::Format, const slop::Surface& surface, std::span<u8> out, const slop::EncodeOptions& options) -> slop::Status {
-        return encoder.encode_device(surface, out, options);
-    }
-    inline auto device_path(slop::gpu::Bc23Encoder& encoder, slop::Format format, const slop::Surface& surface, std::span<u8> out, const slop::EncodeOptions& options) -> slop::Status {
-        return encoder.encode_device(format, surface, out, options);
-    }
-    inline auto device_path(slop::gpu::Bc45Encoder& encoder, slop::Format format, const slop::Surface& surface, std::span<u8> out, const slop::EncodeOptions& options) -> slop::Status {
-        return encoder.encode_device(format, surface, out, options);
-    }
+    inline auto device_buffer(std::span<u8> bytes) -> slop::gpu::DeviceBuffer { return {.data = bytes.data(), .size = bytes.size()}; }
 
-    inline auto host_path(slop::gpu::Bc6hEncoder& encoder, slop::Format format, const slop::Surface& surface, std::span<u8> out, const slop::EncodeOptions& options) -> slop::Status {
+    // The encoder's two paths with the same arguments: host to host, and device to device (surface.pixels and out in device
+    // memory) on the default stream.
+    inline auto host_path(slop::gpu::Encoder& encoder, slop::Format format, const slop::ImageView& surface, std::span<u8> out, const slop::EncodeOptions& options) -> slop::Status {
         return encoder.encode(format, surface, out, options);
     }
-    inline auto device_path(slop::gpu::Bc6hEncoder& encoder, slop::Format format, const slop::Surface& surface, std::span<u8> out, const slop::EncodeOptions& options) -> slop::Status {
-        return encoder.encode_device(format, surface, out, options);
-    }
-
-    inline auto host_path(slop::gpu::Bc7Encoder& encoder, slop::Format, const slop::Surface& surface, std::span<u8> out, const slop::EncodeOptions& options) -> slop::Status {
-        return encoder.encode(surface, out, options);
-    }
-    inline auto device_path(slop::gpu::Bc7Encoder& encoder, slop::Format, const slop::Surface& surface, std::span<u8> out, const slop::EncodeOptions& options) -> slop::Status {
-        return encoder.encode_device(surface, out, options);
+    inline auto device_path(slop::gpu::Encoder& encoder, slop::Format format, const slop::ImageView& surface, std::span<u8> out, const slop::EncodeOptions& options) -> slop::Status {
+        return encoder.encode_async(format, device_view(surface), device_buffer(out), options);
     }
 
     template<typename Encoder>
-    auto gpu_encode(Encoder& encoder, const slop::Surface& surface, const slop::EncodeOptions& options, slop::Format format = slop::Format::BC1) -> std::vector<u8> {
+    auto gpu_encode(Encoder& encoder, const slop::ImageView& surface, const slop::EncodeOptions& options, slop::Format format = slop::Format::BC1) -> std::vector<u8> {
         std::vector<u8> out(slop::compressed_size(format, surface.width, surface.height), 0xCD);
         const slop::Status status = host_path(encoder, format, surface, out, options);
         INFO("CUDA: " << std::string{encoder.last_error_text()});
@@ -184,7 +166,7 @@ namespace slop_test {
         const DeviceBuffer blocks(block_offset + size + guard);
         REQUIRE(cudaMemcpy(pixels.bytes() + pixel_offset, image.bytes.data(), image.bytes.size(), cudaMemcpyHostToDevice) == cudaSuccess);
         REQUIRE(cudaMemset(blocks.data, 0xCD, block_offset + size + guard) == cudaSuccess);
-        slop::Surface surface = image.surface();
+        slop::ImageView surface = image.view();
         surface.pixels = pixels.bytes() + pixel_offset;
         const slop::Status status = device_path(encoder, format, surface, {blocks.bytes() + block_offset, size}, options);
         INFO("CUDA: " << std::string{encoder.last_error_text()});

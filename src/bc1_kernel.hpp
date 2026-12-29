@@ -185,19 +185,19 @@ namespace slop::detail::bc1 {
             // does to it, are those of the block-at-a-time encoder.
 
             // Realtime, Fast, and Balanced up to its cluster fit.
-            void front(Tier tier) {
+            void front(Quality tier) {
                 {
                     SLOP_PROFILE(stage_realtime);
                     realtime();
                 }
                 MI alive = alive_now();
-                if(tier < Tier::Fast || !xsimd::any(alive)) { return; }
+                if(tier < Quality::Fast || !xsimd::any(alive)) { return; }
                 {
                     SLOP_PROFILE(stage_fast);
                     fast(alive);
                 }
                 alive = alive_now();
-                if(tier < Tier::Balanced || !xsimd::any(alive)) { return; }
+                if(tier < Quality::Balanced || !xsimd::any(alive)) { return; }
                 SLOP_PROFILE(stage_balanced_front);
                 balanced_front(alive);
             }
@@ -1614,7 +1614,7 @@ namespace slop::detail::bc1 {
             u32 ids[chunk];
             for(u32 b = 0; b < n; ++b) { ids[b] = b; }
             const auto lanes_at = [n](u32 g) { return n - g < W ? n - g : W; };
-            if(params.tier < Tier::Balanced) {
+            if(params.tier < Quality::Balanced) {
                 for(u32 g = 0; g < n; g += W) {
                     Kernel kernel{pixels, ids + g, lanes_at(g), params};
                     kernel.front(params.tier);
@@ -1654,8 +1654,8 @@ namespace slop::detail::bc1 {
                     kernel.save(state, lanes, keep, out_fields);
                 }
             };
-            const bool high = params.tier >= Tier::High;
-            const bool production = params.tier >= Tier::Production;
+            const bool high = params.tier >= Quality::High;
+            const bool production = params.tier >= Quality::Production;
             const u32 cluster_out = move_best | (high ? move_rank : 0u);
             pass(want_cluster4, want_cluster, move_best | move_axis, cluster_out);
             pass(want_cluster3, want_cluster, move_best | move_axis, cluster_out);

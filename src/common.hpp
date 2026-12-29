@@ -2,7 +2,7 @@
 
 // Internal helpers shared by the block encoders. Nothing here is part of the public interface.
 
-#include <slop/bc.hpp>
+#include <slop/slop.hpp>
 
 #include <algorithm>
 #include <array>
@@ -48,7 +48,7 @@ namespace slop::detail {
 
     // The options after clamping and sanitising, as the block encoders see them.
     struct Settings {
-        Tier tier = default_tier;
+        Quality tier = Quality::Balanced;
         Weights weights;
         bool bc1_allow_three_color = true;
         u8 bc1_alpha_threshold = 0;

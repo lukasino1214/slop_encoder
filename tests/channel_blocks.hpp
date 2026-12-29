@@ -40,19 +40,19 @@ namespace slop_test {
     }
 
     struct ChannelConfig {
-        Tier tier;
+        Quality tier;
         bool snorm;
         u32 channel;
     };
 
     inline auto describe(const ChannelConfig& c) -> std::string {
-        return std::string{slop::tier_name(c.tier)} + (c.snorm ? " snorm" : " unorm") + " channel " + std::to_string(c.channel);
+        return std::string{slop::to_string(c.tier)} + (c.snorm ? " snorm" : " unorm") + " channel " + std::to_string(c.channel);
     }
 
     // R (BC4, BC5's first half) and A (BC3's alpha); G takes R's path.
     inline auto all_channel_configs() -> std::vector<ChannelConfig> {
         std::vector<ChannelConfig> configs;
-        for(const Tier tier : all_tiers) {
+        for(const Quality tier : all_qualities) {
             for(const bool snorm : {false, true}) {
                 for(const u32 channel : {0u, 3u}) { configs.push_back({tier, snorm, channel}); }
             }
