@@ -4,7 +4,7 @@
 option(SLOP_WITH_ETCPAK "Benchmark against etcpak" ON)
 if(SLOP_WITH_ETCPAK)
     CPMAddPackage(NAME etcpak GIT_REPOSITORY https://github.com/wolfpld/etcpak GIT_TAG 2.1 GIT_SHALLOW ON DOWNLOAD_ONLY YES)
-    set(_etcpak_rename "${PROJECT_SOURCE_DIR}/bench/third_party/etcpak_rename.h")
+    set(_etcpak_rename "${CMAKE_CURRENT_SOURCE_DIR}/third_party/etcpak_rename.h")
     add_library(slop_ref_etcpak STATIC
         "${etcpak_SOURCE_DIR}/ProcessDxtc.cpp"
         "${etcpak_SOURCE_DIR}/Dither.cpp"

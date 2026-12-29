@@ -8,13 +8,14 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # No C++20 modules here: skip the dependency scan (it also trips over the clang-cl standard flags).
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
-# As a subproject (add_subdirectory, FetchContent, CPM) slop_encoder builds just the library, for the baseline of the
-# target: a consumer never gets -march=native, the benchmark or the tests unless it asks for them.
+# By default only the library is built; the tests, the benchmark and the CUDA encoders are opt-in (SLOP_BUILD_TESTS,
+# SLOP_BUILD_BENCH, SLOP_CUDA). As a subproject (add_subdirectory, FetchContent, CPM) it is also built for the baseline
+# of the target: a consumer never gets -march=native unless it asks for it.
 # SLOP_NATIVE tunes for the machine that runs the benchmark. Turn it off to compare encoders at a portable baseline
 # (x86-64-v1); the BC1-BC7 kernels still use AVX2 / AVX-512 where the CPU has them (picked at run time).
 option(SLOP_NATIVE "Compile with -march=native" ${PROJECT_IS_TOP_LEVEL})
-option(SLOP_BUILD_BENCH "Build slopbench, the benchmark harness, and its reference encoders" ${PROJECT_IS_TOP_LEVEL})
-option(SLOP_BUILD_TESTS "Build the library's unit tests" ${PROJECT_IS_TOP_LEVEL})
+option(SLOP_BUILD_BENCH "Build slopbench, the benchmark harness, and its reference encoders" OFF)
+option(SLOP_BUILD_TESTS "Build the library's unit tests" OFF)
 option(SLOP_BUILD_EXAMPLES "Build the examples (examples/)" OFF)
 option(SLOP_INSTALL "Generate the install rules and the CMake package slop_encoder" ON)
 option(SLOP_KERNEL_PROFILE "Count time-stamp cycles per stage of the BC1-BC6H kernels (for slopbench kernels; slower)" OFF)
@@ -176,181 +177,17 @@ endif()
 # The encoders on NVIDIA GPUs (slop::encoder_cuda), when SLOP_CUDA is on.
 include(cmake/cuda.cmake)
 
-if(SLOP_BUILD_BENCH OR SLOP_BUILD_TESTS)
-    include(cmake/deps.cmake)
-endif()
-
-# ---- Benchmark harness -----------------------------------------------------
-if(SLOP_BUILD_BENCH)
-    add_executable(slopbench
-        "bench/main.cpp"
-        "bench/platform/platform.cpp"
-        "bench/image/image.cpp"
-        "bench/bc/format.cpp"
-        "bench/bc/decode.cpp"
-        "bench/bc/dds.cpp"
-        "bench/encoders/registry.cpp"
-        "bench/encoders/common.cpp"
-        "bench/encoders/slop.cpp"
-        "bench/metrics/psnr.cpp"
-        "bench/metrics/ssim.cpp"
-        "bench/metrics/normal.cpp"
-        "bench/metrics/hdr.cpp"
-        "bench/metrics/blocks.cpp"
-        "bench/metrics/deltae.cpp"
-        "bench/metrics/flip.cpp"
-        "bench/run/corpus.cpp"
-        "bench/run/measure.cpp"
-        "bench/run/runner.cpp"
-        "bench/run/parallel.cpp"
-        "bench/run/dashboard.cpp"
-        "bench/run/report.cpp"
-        "bench/run/selftest.cpp"
-        "bench/run/kernels.cpp"
-        ${SLOP_REFERENCE_SOURCES}
-    )
-    # slopbench kernels calls the library's internal kernel entry points (src/bc1.hpp, src/bc4.hpp), like
-    # slop_kernel_tests.
-    set_source_files_properties("bench/run/kernels.cpp" PROPERTIES INCLUDE_DIRECTORIES "${PROJECT_SOURCE_DIR}/src")
-    target_precompile_headers(slopbench PRIVATE "bench/pch.hpp")
-    set_project_warnings(slopbench)
-    slop_use_cxx26(slopbench)
-    target_include_directories(slopbench PRIVATE "bench")
-    target_include_directories(slopbench SYSTEM PRIVATE ${SLOP_REFERENCE_INCLUDES} "${flip_SOURCE_DIR}/src/cpp")
-    # FLIP.h comes in as a SYSTEM include: its warnings are not ours, and without OpenMP its "#pragma omp" loops stay
-    # on the calling thread.
-    target_compile_definitions(slopbench PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN ${SLOP_REFERENCE_DEFINITIONS})
-
-    # What the binary was built with, written into every results .json. Quotes are dropped so the flags fit in a literal.
-    string(REPLACE "\"" "" _slop_flags "${CMAKE_CXX_FLAGS} ${SLOP_ARCH_FLAGS}")
-    string(REPLACE "\"" "" _slop_flags_release "${CMAKE_CXX_FLAGS_RELEASE}")
-    string(REPLACE "\"" "" _slop_flags_relwithdebinfo "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
-    string(REPLACE "\"" "" _slop_flags_debug "${CMAKE_CXX_FLAGS_DEBUG}")
-    string(STRIP "${_slop_flags}" _slop_flags)
-    target_compile_definitions(slopbench PRIVATE
-        SLOP_COMPILER="${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}"
-        SLOP_CXX_FLAGS="${_slop_flags}"
-        "$<$<CONFIG:Release>:SLOP_CXX_FLAGS_CONFIG=\"${_slop_flags_release}\">"
-        "$<$<CONFIG:RelWithDebInfo>:SLOP_CXX_FLAGS_CONFIG=\"${_slop_flags_relwithdebinfo}\">"
-        "$<$<CONFIG:Debug>:SLOP_CXX_FLAGS_CONFIG=\"${_slop_flags_debug}\">"
-        SLOP_BUILD_TYPE="$<CONFIG>"
-        SLOP_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
-    )
-
-    target_link_libraries(slopbench PRIVATE
-        slop_encoder_objects
-        libassert::assert
-        fmt::fmt
-        cxxopts::cxxopts
-        wuffs
-        slopbench_third_party
-        ${SLOP_REFERENCE_LIBRARIES}
-    )
-
-    # slopbench gpu: the CUDA encoders.
-    if(SLOP_CUDA)
-        target_sources(slopbench PRIVATE "bench/run/gpu_runner.cpp")
-        target_link_libraries(slopbench PRIVATE slop::encoder_cuda CUDA::cudart_static)
-        target_include_directories(slopbench SYSTEM PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
-        target_compile_definitions(slopbench PRIVATE SLOPBENCH_CUDA=1)
-    endif()
-endif()
-
-# ---- Tests -----------------------------------------------------------------
+# ---- Tests and benchmark ---------------------------------------------------
+# Both opt-in, each self-contained in its directory: tests/ (doctest) and bench/ (slopbench, its dependencies and the
+# reference encoders). enable_testing() is here so that ctest in the build directory sees the tests of both.
 if(SLOP_BUILD_TESTS OR SLOP_BUILD_BENCH)
     enable_testing()
 endif()
-
 if(SLOP_BUILD_TESTS)
-    add_executable(slop_tests "tests/slop_tests.cpp")
-    set_project_warnings(slop_tests)
-    slop_use_cxx26(slop_tests)
-    target_link_libraries(slop_tests PRIVATE slop::encoder slop_bcdec)
-    target_include_directories(slop_tests SYSTEM PRIVATE "${doctest_SOURCE_DIR}")
-    target_compile_definitions(slop_tests PRIVATE NOMINMAX)
-    add_test(NAME slop_tests COMMAND slop_tests)
-
-    # The BC1-BC3 colour and BC4/BC5 channel kernels through the library's internal entry points (src/bc1.hpp,
-    # src/bc4.hpp): every instruction set the CPU has must give the same bytes, whatever the other blocks of a call.
-    add_executable(slop_kernel_tests "tests/kernel_tests.cpp")
-    set_project_warnings(slop_kernel_tests)
-    slop_use_cxx26(slop_kernel_tests)
-    target_link_libraries(slop_kernel_tests PRIVATE slop_encoder_objects)
-    target_include_directories(slop_kernel_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_include_directories(slop_kernel_tests SYSTEM PRIVATE "${doctest_SOURCE_DIR}")
-    target_compile_definitions(slop_kernel_tests PRIVATE NOMINMAX)
-    add_test(NAME slop_kernel_tests COMMAND slop_kernel_tests)
-    # The channel kernel's byte judge against its 16-bit judge, compiled per instruction set with the kernels' own flags
-    # (tests/bc4_judge.hpp); only where each kernel file has flags of its own.
-    if(SLOP_KERNELS_X86 AND SLOP_KERNEL_OWN_FLAGS)
-        foreach(isa IN LISTS SLOP_KERNEL_ISAS)
-            target_sources(slop_kernel_tests PRIVATE "tests/bc4_judge_${isa}.cpp")
-            set_source_files_properties("tests/bc4_judge_${isa}.cpp" PROPERTIES COMPILE_OPTIONS "${_slop_flags_${isa}}")
-        endforeach()
-        target_link_libraries(slop_kernel_tests PRIVATE slop_xsimd)
-        target_compile_definitions(slop_kernel_tests PRIVATE SLOP_JUDGE_TESTS=1 ${SLOP_KERNEL_DEFINITIONS})
-    endif()
-
-    # The CUDA encoders against the CPU encoder; skipped (exit code 77) on a machine without a CUDA device.
-    if(SLOP_CUDA)
-        add_executable(slop_cuda_tests "tests/cuda_tests.cpp" "tests/cuda_bc23_tests.cpp" "tests/cuda_bc45_tests.cpp" "tests/cuda_bc6h_tests.cpp"
-            "tests/cuda_bc7_tests.cpp")
-        set_project_warnings(slop_cuda_tests)
-        slop_use_cxx26(slop_cuda_tests)
-        target_link_libraries(slop_cuda_tests PRIVATE slop::encoder_cuda slop_encoder_objects CUDA::cudart_static)
-        target_include_directories(slop_cuda_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-        target_include_directories(slop_cuda_tests SYSTEM PRIVATE "${doctest_SOURCE_DIR}" ${CUDAToolkit_INCLUDE_DIRS})
-        target_compile_definitions(slop_cuda_tests PRIVATE NOMINMAX)
-        # An entry per format, so that ctest -j runs them side by side; the test cases' names start with it.
-        foreach(format IN ITEMS BC1 BC2 BC4 BC6H BC7)
-            add_test(NAME slop_cuda_tests_${format} COMMAND slop_cuda_tests "--test-case=${format}*")
-            set_tests_properties(slop_cuda_tests_${format} PROPERTIES SKIP_RETURN_CODE 77)
-        endforeach()
-    endif()
-
-    # The BC6H format and encoder through the library's internal entry points (src/bc6h.hpp), checked against bcdec.
-    add_executable(slop_bc6h_tests "tests/bc6h_tests.cpp")
-    set_project_warnings(slop_bc6h_tests)
-    slop_use_cxx26(slop_bc6h_tests)
-    target_link_libraries(slop_bc6h_tests PRIVATE slop_encoder_objects slop_bcdec)
-    target_include_directories(slop_bc6h_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_include_directories(slop_bc6h_tests SYSTEM PRIVATE "${doctest_SOURCE_DIR}")
-    target_compile_definitions(slop_bc6h_tests PRIVATE NOMINMAX)
-    add_test(NAME slop_bc6h_tests COMMAND slop_bc6h_tests)
-
-    add_executable(slop_bc7_tests "tests/bc7_tests.cpp")
-    set_project_warnings(slop_bc7_tests)
-    slop_use_cxx26(slop_bc7_tests)
-    target_link_libraries(slop_bc7_tests PRIVATE slop_encoder_objects slop_bcdec)
-    target_include_directories(slop_bc7_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_include_directories(slop_bc7_tests SYSTEM PRIVATE "${doctest_SOURCE_DIR}")
-    target_compile_definitions(slop_bc7_tests PRIVATE NOMINMAX)
-    add_test(NAME slop_bc7_tests COMMAND slop_bc7_tests)
-
-    # The kernel objects compiled with their own instruction-set flags must share no function compiled above the x86-64
-    # baseline: the linker keeps one copy of such a function for the whole program (cmake/check_kernel_objects.cmake).
-    if(SLOP_KERNEL_OWN_FLAGS)
-        get_filename_component(_slop_compiler_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
-        find_program(SLOP_LLVM_NM NAMES llvm-nm HINTS "${_slop_compiler_dir}")
-        find_program(SLOP_LLVM_OBJDUMP NAMES llvm-objdump HINTS "${_slop_compiler_dir}")
-        if(SLOP_LLVM_NM AND SLOP_LLVM_OBJDUMP)
-            add_test(NAME slop_kernel_objects COMMAND "${CMAKE_COMMAND}" "-DNM=${SLOP_LLVM_NM}" "-DOBJDUMP=${SLOP_LLVM_OBJDUMP}"
-                "-DOBJECTS=$<JOIN:$<TARGET_OBJECTS:slop_encoder_objects>,|>" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_kernel_objects.cmake")
-        else()
-            message(WARNING "No llvm-nm and llvm-objdump: the test slop_kernel_objects is not run.")
-        endif()
-    endif()
-
-    # The public headers must compile as plain C++20, with nothing newer and no extensions.
-    add_executable(slop_api_cxx20 "tests/api_cxx20.cpp")
-    set_target_properties(slop_api_cxx20 PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
-    set_project_warnings(slop_api_cxx20)
-    target_link_libraries(slop_api_cxx20 PRIVATE slop::encoder)
-    add_test(NAME api_cxx20 COMMAND slop_api_cxx20)
+    add_subdirectory(tests)
 endif()
-
 if(SLOP_BUILD_BENCH)
-    add_test(NAME slopbench_selftest COMMAND slopbench selftest)
+    add_subdirectory(bench)
 endif()
 
 # ---- Examples ----------------------------------------------------------------

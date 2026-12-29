@@ -1,7 +1,7 @@
-# The CUDA encoders (slop::encoder_cuda; include/slop/gpu.hpp): optional, and off where there is no nvcc. The library itself
+# The CUDA encoders (slop::encoder_cuda; include/slop/gpu.hpp): optional, and off unless asked for. The library itself
 # (slop::encoder) never needs CUDA.
 #
-#   SLOP_CUDA                  builds it. The default is on when slop_encoder is the top-level project and nvcc works.
+#   SLOP_CUDA                  builds it. Off by default; turn it on with -DSLOP_CUDA=ON (needs nvcc).
 #   CMAKE_CUDA_ARCHITECTURES   the GPUs to compile for. The default is the ones in this machine ("native"); for a binary
 #                              that runs elsewhere name them, e.g. "75;80;86;89".
 #
@@ -12,29 +12,17 @@ if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
     set(CMAKE_CUDA_ARCHITECTURES native CACHE STRING "CUDA GPU architectures")
 endif()
 
-# nvcc from the CUDA installer when it is not on PATH. By the environment, as check_language takes a set
-# CMAKE_CUDA_COMPILER for one that works.
-if(NOT DEFINED CMAKE_CUDA_COMPILER AND NOT DEFINED ENV{CUDACXX} AND (PROJECT_IS_TOP_LEVEL OR SLOP_CUDA))
+option(SLOP_CUDA "Build the CUDA encoders, BC1 to BC7 (slop::encoder_cuda)" OFF)
+if(NOT SLOP_CUDA)
+    return()
+endif()
+
+# nvcc from the CUDA installer when it is not on PATH, handed to enable_language through CUDACXX.
+if(NOT DEFINED CMAKE_CUDA_COMPILER AND NOT DEFINED ENV{CUDACXX})
     find_program(SLOP_NVCC nvcc HINTS ENV CUDA_PATH PATH_SUFFIXES bin)
     if(SLOP_NVCC)
         set(ENV{CUDACXX} "${SLOP_NVCC}")
     endif()
-endif()
-
-set(_slop_cuda_default OFF)
-if(NOT DEFINED SLOP_CUDA AND PROJECT_IS_TOP_LEVEL)
-    include(CheckLanguage)
-    check_language(CUDA)
-    if(CMAKE_CUDA_COMPILER)
-        set(_slop_cuda_default ON)
-    else()
-        message(STATUS "No working CUDA compiler: slop_encoder_cuda is not built (SLOP_CUDA=OFF)")
-        unset(CMAKE_CUDA_COMPILER CACHE)  # so that SLOP_CUDA=ON looks again
-    endif()
-endif()
-option(SLOP_CUDA "Build the CUDA encoders, BC1 to BC7 (slop::encoder_cuda)" ${_slop_cuda_default})
-if(NOT SLOP_CUDA)
-    return()
 endif()
 
 enable_language(CUDA)

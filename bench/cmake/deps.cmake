@@ -1,48 +1,9 @@
+# The dependencies of slopbench (bench/CMakeLists.txt). The library's one dependency, xsimd, is in cmake/xsimd.cmake.
 include(FetchContent)
-include(${CMAKE_CURRENT_LIST_DIR}/CPM.cmake)
 set(FETCHCONTENT_FULLY_DISCONNECTED OFF)
 
-# Everything here serves the tests and the harness. The library's one dependency, xsimd, is in xsimd.cmake.
-
-# Third-party code: no warnings, the same Windows macros as the harness.
-function(slop_third_party target)
-    if(CMAKE_C_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-        target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:-w>)
-    elseif(MSVC)
-        target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:/w>)
-    endif()
-    if(WIN32)
-        target_compile_definitions(${target} PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:NOMINMAX _CRT_SECURE_NO_WARNINGS>)
-    endif()
-endfunction()
-
-# bcdec: the reference BCn decoder (BC1-BC7, BC6H). Every encoder's output, slop's included, is decoded with it, so
-# quality numbers never depend on an encoder's own decoder. Used by the unit tests and the harness.
-CPMAddPackage(
-    NAME bcdec
-    GIT_REPOSITORY https://github.com/iOrange/bcdec
-    GIT_TAG        80859ed3b7afb1c527a2a99d70c61457bea72d0c
-    GIT_PROGRESS   TRUE
-    DOWNLOAD_ONLY YES
-)
-add_library(slop_bcdec STATIC "${PROJECT_SOURCE_DIR}/bench/third_party/bcdec.c")
-target_include_directories(slop_bcdec SYSTEM PUBLIC "${bcdec_SOURCE_DIR}")
-slop_third_party(slop_bcdec)
-
-if(SLOP_BUILD_TESTS)
-    CPMAddPackage(
-        NAME doctest
-        GIT_REPOSITORY https://github.com/doctest/doctest
-        GIT_TAG        v2.5.3
-        GIT_SHALLOW    ON
-        GIT_PROGRESS   TRUE
-        DOWNLOAD_ONLY YES
-    )
-endif()
-
-if(NOT SLOP_BUILD_BENCH)
-    return()
-endif()
+# CPM, slop_third_party() and bcdec (slop_bcdec), shared with the tests.
+include(${PROJECT_SOURCE_DIR}/cmake/bcdec.cmake)
 
 # ---- Harness ---------------------------------------------------------------
 
@@ -131,7 +92,7 @@ endif()
 
 # One static library holding the single-header implementations, built without warnings.
 add_library(slopbench_third_party STATIC
-    "${PROJECT_SOURCE_DIR}/bench/third_party/stb.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb.c"
     "${tinyexr_SOURCE_DIR}/tinyexr.cc"
     "${tinyexr_SOURCE_DIR}/deps/miniz/miniz.c"
 )
@@ -147,7 +108,7 @@ target_compile_features(slopbench_third_party PRIVATE cxx_std_17)
 slop_third_party(slopbench_third_party)
 
 # ---- Reference encoders ----------------------------------------------------
-# One file per library in cmake/references/. Each adds an option SLOP_WITH_<NAME>, fetches the library with CPM
+# One file per library in bench/cmake/references/. Each adds an option SLOP_WITH_<NAME>, fetches the library with CPM
 # (pinned), builds the parts it needs as a static library without warnings, and registers its adapter
 # bench/encoders/<name>.cpp with slop_add_reference(). No library is built with OpenMP: every encoder must run on
 # the calling thread only.
@@ -161,7 +122,7 @@ set(SLOP_REFERENCE_INCLUDES "")
 function(slop_add_reference)
     cmake_parse_arguments(ARG "" "NAME;VERSION" "LIBRARIES;INCLUDES" ${ARGN})
     string(TOUPPER "${ARG_NAME}" upper)
-    set(SLOP_REFERENCE_SOURCES ${SLOP_REFERENCE_SOURCES} "bench/encoders/${ARG_NAME}.cpp" PARENT_SCOPE)
+    set(SLOP_REFERENCE_SOURCES ${SLOP_REFERENCE_SOURCES} "encoders/${ARG_NAME}.cpp" PARENT_SCOPE)
     set(SLOP_REFERENCE_LIBRARIES ${SLOP_REFERENCE_LIBRARIES} ${ARG_LIBRARIES} PARENT_SCOPE)
     set(SLOP_REFERENCE_INCLUDES ${SLOP_REFERENCE_INCLUDES} ${ARG_INCLUDES} PARENT_SCOPE)
     set(SLOP_REFERENCE_DEFINITIONS ${SLOP_REFERENCE_DEFINITIONS} "SLOP_WITH_${upper}" "SLOP_${upper}_VERSION=\"${ARG_VERSION}\"" PARENT_SCOPE)

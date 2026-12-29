@@ -6,7 +6,7 @@
 
 #include <slop/slop.hpp>
 
-// The precise BC4/BC5 path, as the harness uses (bench/third_party/bcdec.c builds the implementation with it).
+// The precise BC4/BC5 path, as the harness uses (cmake/bcdec.cmake builds the implementation with it).
 #define BCDEC_BC4BC5_PRECISE
 #include <bcdec.h>
 

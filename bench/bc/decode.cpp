@@ -1,6 +1,6 @@
 #include <bc/decode.hpp>
 
-// Must match bench/third_party/bcdec.c: the precise mode changes the BC4/BC5 signatures.
+// Must match cmake/bcdec.cmake: the precise mode changes the BC4/BC5 signatures.
 #define BCDEC_BC4BC5_PRECISE
 #include <bcdec.h>
 

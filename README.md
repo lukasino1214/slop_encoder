@@ -152,33 +152,37 @@ toolkit (and on Windows Visual Studio, whose cl.exe nvcc uses for the host code)
 benchmark's reference encoders.
 
 ```powershell
-cmake --preset clang-x86_64-windows-msvc
+cmake --preset clang-x86_64-windows-msvc -DSLOP_BUILD_TESTS=ON
 cmake --build --preset clang-x86_64-windows-msvc-release
 ctest --preset clang-x86_64-windows-msvc-release
 cmake --install build/clang-x86_64-windows-msvc --config Release --prefix <dir>
 ```
+
+A plain configure builds only the library. The tests, the benchmark and the CUDA encoders are opt-in: add
+`-DSLOP_BUILD_TESTS=ON`, `-DSLOP_BUILD_BENCH=ON` and `-DSLOP_CUDA=ON` as needed.
 
 Dependencies are fetched with CPM into `.cache/CPM` and pinned to tags or commits.
 
 | Option | Default | Effect |
 |---|---|---|
 | `SLOP_NATIVE` | ON at top level | `-march=native` for everything. OFF: the target's baseline, and the kernels still use AVX2 / AVX-512 where the CPU has them (not with cl.exe) |
-| `SLOP_BUILD_TESTS` | ON at top level | the unit tests |
-| `SLOP_BUILD_BENCH` | ON at top level | slopbench and the reference encoders |
+| `SLOP_BUILD_TESTS` | OFF | the unit tests |
+| `SLOP_BUILD_BENCH` | OFF | slopbench and the reference encoders |
 | `SLOP_BUILD_EXAMPLES` | OFF | the programs in `examples/` |
 | `SLOP_INSTALL` | ON | the install rules and the CMake package `slop_encoder` |
-| `SLOP_CUDA` | ON at top level where nvcc works | `slop::encoder_cuda`, its tests and `slopbench gpu` |
+| `SLOP_CUDA` | OFF | `slop::encoder_cuda`, its tests and `slopbench gpu` |
 | `CMAKE_CUDA_ARCHITECTURES` | native | the GPUs to compile for. Name them for a binary that runs elsewhere, e.g. `75;80;86;89` |
 | `BUILD_SHARED_LIBS` | OFF | build `slop::encoder` (and `slop::encoder_cuda`) as shared libraries |
-| `SLOP_WITH_<NAME>` | ON | build one reference encoder of the benchmark: `ETCPAK`, `ISPC_TC`, `RGBCX`, `ZAP`, `BASISU_BC7F`, `BC7E` |
+| `SLOP_WITH_<NAME>` | ON | with `SLOP_BUILD_BENCH`, build one reference encoder of the benchmark: `ETCPAK`, `ISPC_TC`, `RGBCX`, `ZAP`, `BASISU_BC7F`, `BC7E` |
 | `SLOP_KERNEL_PROFILE` | OFF | count cycles per stage of the kernels, printed by `slopbench kernels` (slower) |
 
 ```
 include/slop/     the public headers: slop.hpp (types.hpp, encode.hpp) and gpu.hpp
 src/              the library (C++26 inside); src/cuda/ the CUDA encoder
-tests/            unit tests (doctest) and a C++20-only header check
+tests/            unit tests (doctest) and a C++20-only header check, with their CMakeLists.txt
 examples/         example programs, and a find_package consumer
-bench/            slopbench: corpus, timing, metrics, reports, reference-encoder adapters
+bench/            slopbench: corpus, timing, metrics, reports, reference-encoder adapters, and its CMake
+                  (bench/CMakeLists.txt, bench/cmake/: dependencies and reference-encoder recipes)
 tools/            fetch_assets.py, make_synthetic.py, summarize.py, compare_results.py
 docs/             performance.md, internals.md, bc7_simd.md
 ```

@@ -1,7 +1,7 @@
 #include <encoders/registry.hpp>
 
 // The encoder under development (always built) and the reference libraries. Each reference adapter lives in
-// bench/encoders/<name>.cpp, is compiled only when its SLOP_WITH_<NAME> option is on (see cmake/references/<name>.cmake),
+// bench/encoders/<name>.cpp, is compiled only when its SLOP_WITH_<NAME> option is on (see bench/cmake/references/<name>.cmake),
 // and exposes a factory declared here.
 namespace slopbench { auto make_slop_encoder() -> std::unique_ptr<Encoder>; }
 #if defined(SLOP_WITH_ETCPAK)

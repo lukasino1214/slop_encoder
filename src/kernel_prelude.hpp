@@ -13,7 +13,7 @@
 //     keep, say, the AVX-512 copy of such a function for the SSE4.2 kernel. The standard headers can still emit such
 //     functions by themselves (with the DLL runtime, MSVC's <ostream>, which xsimd includes, emits
 //     std::time_get<...>::_Getvals in every file), so they are compiled for the x86-64 baseline below whatever the
-//     file's flags. cmake/check_kernel_objects.cmake (a test) checks the objects.
+//     file's flags. tests/check_kernel_objects.cmake (a test) checks the objects.
 
 // Every standard header the kernels and xsimd include, for the x86-64 baseline (SSE2): functions declared between push
 // and pop get target("no-sse3"), which also turns off everything built on SSE3 (SSSE3, SSE4, AVX, ...). They are first
