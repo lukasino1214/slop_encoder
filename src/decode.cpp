@@ -140,60 +140,54 @@ namespace slop::detail::decode {
             if(bits == 2) { return bc7::weights2[index]; }
             return bits == 3 ? weights3[index] : weights4[index];
         }
-    }
 
-    void color_block(const u8* block, bool four_only, u32 (&out)[16]) {
-        const u32 c0 = load_u16(block);
-        const u32 c1 = load_u16(block + 2);
-        const u32 r0 = (c0 >> 11) & 31u;
-        const u32 g0 = (c0 >> 5) & 63u;
-        const u32 b0 = c0 & 31u;
-        const u32 r1 = (c1 >> 11) & 31u;
-        const u32 g1 = (c1 >> 5) & 63u;
-        const u32 b1 = c1 & 31u;
-        u32 palette[4] = {};
-        palette[0] = rgba(expand5(r0), expand6(g0), expand5(b0), 255);
-        palette[1] = rgba(expand5(r1), expand6(g1), expand5(b1), 255);
-        if(c0 > c1 || four_only) {
-            palette[2] = rgba(third5((2 * r0) + r1), third6((2 * g0) + g1), third5((2 * b0) + b1), 255);
-            palette[3] = rgba(third5(r0 + (2 * r1)), third6(g0 + (2 * g1)), third5(b0 + (2 * b1)), 255);
-        } else {
-            palette[2] = rgba(half5(r0 + r1), half6(g0 + g1), half5(b0 + b1), 255);
-            palette[3] = 0;
+        // ---- The palettes of BC1-BC5 -------------------------------------------------------------------------------
+        // BC1 colours (8 bytes): the 4 palette entries as RGBA words (R in the low byte), and the 32 index bits, pixel 0
+        // lowest. four_only: the colour half of BC2 / BC3, always in the 4-colour mode. Otherwise c0 <= c1 is the
+        // 3-colour mode, whose entry 3 is transparent black.
+        SLOP_INLINE auto color_palette(const u8* block, bool four_only, u32 (&palette)[4]) -> u32 {
+            const u32 c0 = load_u16(block);
+            const u32 c1 = load_u16(block + 2);
+            const u32 r0 = (c0 >> 11) & 31u;
+            const u32 g0 = (c0 >> 5) & 63u;
+            const u32 b0 = c0 & 31u;
+            const u32 r1 = (c1 >> 11) & 31u;
+            const u32 g1 = (c1 >> 5) & 63u;
+            const u32 b1 = c1 & 31u;
+            palette[0] = rgba(expand5(r0), expand6(g0), expand5(b0), 255);
+            palette[1] = rgba(expand5(r1), expand6(g1), expand5(b1), 255);
+            if(c0 > c1 || four_only) {
+                palette[2] = rgba(third5((2 * r0) + r1), third6((2 * g0) + g1), third5((2 * b0) + b1), 255);
+                palette[3] = rgba(third5(r0 + (2 * r1)), third6(g0 + (2 * g1)), third5(b0 + (2 * b1)), 255);
+            } else {
+                palette[2] = rgba(half5(r0 + r1), half6(g0 + g1), half5(b0 + b1), 255);
+                palette[3] = 0;
+            }
+            return load_u16(block + 4) | (load_u16(block + 6) << 16);
         }
-        u32 indices = static_cast<u32>(load_u16(block + 4)) | (static_cast<u32>(load_u16(block + 6)) << 16);
-        for(u32& pixel : out) {
-            pixel = palette[indices & 3u];
-            indices >>= 2;
-        }
-    }
 
-    void explicit_alpha_block(const u8* block, u8 (&alpha)[16]) {
-        for(u32 i = 0; i < 16; ++i) { alpha[i] = static_cast<u8>(((block[i / 2] >> (4 * (i % 2))) & 15u) * 17u); }
-    }
-
-    void channel_block(const u8* block, bool is_signed, i32 (&values)[16]) {
-        i32 palette[8] = {};
-        if(is_signed) {
-            palette[0] = std::max<i32>(static_cast<i8>(block[0]), -127);
-            palette[1] = std::max<i32>(static_cast<i8>(block[1]), -127);
-        } else {
-            palette[0] = block[0];
-            palette[1] = block[1];
-        }
-        const i32 a = palette[0];
-        const i32 b = palette[1];
-        if(a > b) {
-            for(u32 k = 1; k <= 6; ++k) { palette[k + 1] = ((weights6[6 - k] * a) + (weights6[k - 1] * b) + 32768) >> 16; }
-        } else {
-            for(u32 k = 1; k <= 4; ++k) { palette[k + 1] = ((weights4_of_5[4 - k] * a) + (weights4_of_5[k - 1] * b) + 32768) >> 16; }
-            palette[6] = is_signed ? -127 : 0;
-            palette[7] = is_signed ? 127 : 255;
-        }
-        u64 indices = load_u64(block) >> 16;
-        for(i32& v : values) {
-            v = palette[indices & 7u];
-            indices >>= 3;
+        // A BC4 block (8 bytes), also BC3's alpha and each half of BC5: the 8 entries of the D3D palette (weights out of
+        // 65536, rounded), and the 48 index bits, 3 per pixel, pixel 0 lowest. Signed: the endpoints are int8, -128 read
+        // as -127, and the values -127..127.
+        SLOP_INLINE auto channel_palette(const u8* block, bool is_signed, i32 (&palette)[8]) -> u64 {
+            const u64 bits = load_u64(block);
+            if(is_signed) {
+                palette[0] = std::max<i32>(static_cast<i8>(block[0]), -127);
+                palette[1] = std::max<i32>(static_cast<i8>(block[1]), -127);
+            } else {
+                palette[0] = block[0];
+                palette[1] = block[1];
+            }
+            const i32 a = palette[0];
+            const i32 b = palette[1];
+            if(a > b) {
+                for(u32 k = 1; k <= 6; ++k) { palette[k + 1] = ((weights6[6 - k] * a) + (weights6[k - 1] * b) + 32768) >> 16; }
+            } else {
+                for(u32 k = 1; k <= 4; ++k) { palette[k + 1] = ((weights4_of_5[4 - k] * a) + (weights4_of_5[k - 1] * b) + 32768) >> 16; }
+                palette[6] = is_signed ? -127 : 0;
+                palette[7] = is_signed ? 127 : 255;
+            }
+            return bits >> 16;
         }
     }
 
@@ -341,9 +335,26 @@ namespace slop {
     namespace {
         using namespace detail;
 
+        // Keeps clang from turning the lookups of two palettes into gathers from the palettes it has just written to
+        // the stack, which is slower than the loads (BC2 / BC3 / BC5 run about 10-20% faster without). One palette
+        // (BC1 / BC4) is faster left to clang.
+#if defined(__clang__)
+    #define SLOP_DECODE_NO_GATHER _Pragma("clang loop vectorize(disable) unroll(disable)")
+#else
+    #define SLOP_DECODE_NO_GATHER
+#endif
+
+        SLOP_INLINE void store_u32(u8* out, u32 v) {
+            if constexpr(std::endian::native == std::endian::little) {
+                std::memcpy(out, &v, 4);
+            } else {
+                for(u32 b = 0; b < 4; ++b) { out[b] = static_cast<u8>(v >> (8 * b)); }
+            }
+        }
+
         // A row of 4 pixels of 16 bytes or less to out.
         template<typename T>
-        void store_row(u8* out, const T* values, usize count) {
+        SLOP_INLINE void store_row(u8* out, const T* values, usize count) {
             if constexpr(std::endian::native == std::endian::little || sizeof(T) == 1) {
                 std::memcpy(out, values, count * sizeof(T));
             } else {
@@ -354,43 +365,75 @@ namespace slop {
             }
         }
 
+        // 16 RGBA8 pixels from a palette of words: pixel i is palette[(indices >> (i * bits)) & mask], row y at
+        // out + y * pitch. Two palettes (BC2 / BC3 / BC5) are ORed together.
+        template<u32 Bits, usize N>
+        SLOP_INLINE void store_indexed(u8* out, usize pitch, const u32 (&palette)[N], u64 indices) {
+            for(u32 y = 0; y < 4; ++y) {
+                for(u32 x = 0; x < 4; ++x) {
+                    store_u32(out + (y * pitch) + (x * 4), palette[indices & ((1u << Bits) - 1u)]);
+                    indices >>= Bits;
+                }
+            }
+        }
+
+        template<u32 BitsA, usize NA, u32 BitsB, usize NB>
+        SLOP_INLINE void store_indexed(u8* out, usize pitch, const u32 (&a)[NA], u64 ia, const u32 (&b)[NB], u64 ib) {
+            for(u32 y = 0; y < 4; ++y) {
+                SLOP_DECODE_NO_GATHER
+                for(u32 x = 0; x < 4; ++x) {
+                    store_u32(out + (y * pitch) + (x * 4), a[ia & ((1u << BitsA) - 1u)] | b[ib & ((1u << BitsB) - 1u)]);
+                    ia >>= BitsA;
+                    ib >>= BitsB;
+                }
+            }
+        }
+
+        // A channel palette as bytes at a shift, for packing into RGBA words.
+        SLOP_INLINE void channel_words(const i32 (&values)[8], u32 shift, u32 fill, u32 (&words)[8]) {
+            for(u32 k = 0; k < 8; ++k) { words[k] = ((static_cast<u32>(values[k]) & 0xFFu) << shift) | fill; }
+        }
+
         // One block into its 4 x 4 pixels of the type (which the format decodes to): row y at out + y * pitch.
-        void decode_one(Format format, const u8* block, PixelType type, u8* out, usize pitch) {
-            u32 words[16] = {};
-            switch(format) {
-            case Format::BC1: decode::color_block(block, false, words); break;
-            case Format::BC2: {
-                decode::color_block(block + 8, true, words);
-                u8 alpha[16] = {};
-                decode::explicit_alpha_block(block, alpha);
-                for(u32 i = 0; i < 16; ++i) { words[i] = (words[i] & 0x00FFFFFFu) | (static_cast<u32>(alpha[i]) << 24); }
-                break;
-            }
-            case Format::BC3: {
-                decode::color_block(block + 8, true, words);
-                i32 alpha[16] = {};
-                decode::channel_block(block, false, alpha);
-                for(u32 i = 0; i < 16; ++i) { words[i] = (words[i] & 0x00FFFFFFu) | (static_cast<u32>(alpha[i]) << 24); }
-                break;
-            }
-            case Format::BC4_UNORM:
-            case Format::BC4_SNORM:
-            case Format::BC5_UNORM:
-            case Format::BC5_SNORM: {
-                const bool is_signed = format == Format::BC4_SNORM || format == Format::BC5_SNORM;
-                const bool two = format == Format::BC5_UNORM || format == Format::BC5_SNORM;
-                i32 r[16] = {};
-                i32 g[16] = {};
-                decode::channel_block(block, is_signed, r);
-                if(two) { decode::channel_block(block + 8, is_signed, g); }
-                const u32 one = is_signed ? 127u : 255u;
-                for(u32 i = 0; i < 16; ++i) { words[i] = (static_cast<u32>(r[i]) & 0xFFu) | ((static_cast<u32>(g[i]) & 0xFFu) << 8) | (one << 24); }
-                break;
-            }
-            case Format::BC6H_UF16:
-            case Format::BC6H_SF16: {
+        template<Format F>
+        SLOP_INLINE void decode_one(const u8* block, PixelType type, u8* out, usize pitch) {
+            if constexpr(F == Format::BC1) {
+                u32 colors[4];
+                const u32 indices = decode::color_palette(block, false, colors);
+                store_indexed<2>(out, pitch, colors, indices);
+            } else if constexpr(F == Format::BC2 || F == Format::BC3) {
+                u32 colors[4];
+                const u32 indices = decode::color_palette(block + 8, true, colors);
+                for(u32& c : colors) { c &= 0x00FFFFFFu; }
+                if constexpr(F == Format::BC2) {
+                    u32 alphas[16];
+                    for(u32 k = 0; k < 16; ++k) { alphas[k] = (k * 17u) << 24; }
+                    store_indexed<2, 4, 4, 16>(out, pitch, colors, indices, alphas, decode::load_u64(block));
+                } else {
+                    i32 values[8];
+                    const u64 alpha_indices = decode::channel_palette(block, false, values);
+                    u32 alphas[8];
+                    channel_words(values, 24, 0, alphas);
+                    store_indexed<2, 4, 3, 8>(out, pitch, colors, indices, alphas, alpha_indices);
+                }
+            } else if constexpr(F == Format::BC4_UNORM || F == Format::BC4_SNORM || F == Format::BC5_UNORM || F == Format::BC5_SNORM) {
+                constexpr bool is_signed = F == Format::BC4_SNORM || F == Format::BC5_SNORM;
+                constexpr u32 one = (is_signed ? 127u : 255u) << 24;  // G and B are 0, A is 1
+                i32 values[8];
+                const u64 r_indices = decode::channel_palette(block, is_signed, values);
+                u32 reds[8];
+                channel_words(values, 0, one, reds);
+                if constexpr(F == Format::BC4_UNORM || F == Format::BC4_SNORM) {
+                    store_indexed<3>(out, pitch, reds, r_indices);
+                } else {
+                    const u64 g_indices = decode::channel_palette(block + 8, is_signed, values);
+                    u32 greens[8];
+                    channel_words(values, 8, 0, greens);
+                    store_indexed<3, 8, 3, 8>(out, pitch, reds, r_indices, greens, g_indices);
+                }
+            } else if constexpr(F == Format::BC6H_UF16 || F == Format::BC6H_SF16) {
                 u16 halves[48] = {};
-                decode::bc6h_block(block, format == Format::BC6H_SF16, halves);
+                decode::bc6h_block(block, F == Format::BC6H_SF16, halves);
                 if(type == PixelType::RGBA16_FLOAT) {
                     u16 px[64] = {};
                     for(u32 i = 0; i < 16; ++i) {
@@ -410,11 +453,56 @@ namespace slop {
                     }
                     for(u32 y = 0; y < 4; ++y) { store_row(out + (y * pitch), px + (y * 16), 16); }
                 }
-                return;
+            } else {
+                static_assert(F == Format::BC7);
+                u32 words[16];
+                decode::bc7_block(block, words);
+                for(u32 y = 0; y < 4; ++y) { store_row(out + (y * pitch), words + (y * 4), 4); }
             }
-            case Format::BC7: decode::bc7_block(block, words); break;
+        }
+
+        // Calls fn.template operator()<F>() with the format as a constant, so each format gets its own loop.
+        template<typename Fn>
+        auto with_format(Format format, Fn&& fn) {
+            switch(format) {
+            case Format::BC1: return fn.template operator()<Format::BC1>();
+            case Format::BC2: return fn.template operator()<Format::BC2>();
+            case Format::BC3: return fn.template operator()<Format::BC3>();
+            case Format::BC4_UNORM: return fn.template operator()<Format::BC4_UNORM>();
+            case Format::BC4_SNORM: return fn.template operator()<Format::BC4_SNORM>();
+            case Format::BC5_UNORM: return fn.template operator()<Format::BC5_UNORM>();
+            case Format::BC5_SNORM: return fn.template operator()<Format::BC5_SNORM>();
+            case Format::BC6H_UF16: return fn.template operator()<Format::BC6H_UF16>();
+            case Format::BC6H_SF16: return fn.template operator()<Format::BC6H_SF16>();
+            case Format::BC7: break;
             }
-            for(u32 y = 0; y < 4; ++y) { store_row(out + (y * pitch), words + (y * 4), 4); }
+            return fn.template operator()<Format::BC7>();
+        }
+
+        // Every block of the image: whole blocks straight into it, edge blocks through a 4 x 4 buffer.
+        template<Format F>
+        void decode_image(const u8* block, const MutableImageView& out, usize pitch) {
+            constexpr u32 block_bytes = (F == Format::BC1 || F == Format::BC4_UNORM || F == Format::BC4_SNORM) ? 8 : 16;
+            const u32 px = pixel_bytes(out.type);
+            const u32 columns = blocks_for(out.width);
+            const u32 rows = blocks_for(out.height);
+            for(u32 by = 0; by < rows; ++by) {
+                const u32 y0 = by * 4;
+                const u32 h = out.height - y0 < 4 ? out.height - y0 : 4;
+                u8* row = static_cast<u8*>(out.pixels) + (static_cast<usize>(y0) * pitch);
+                for(u32 bx = 0; bx < columns; ++bx, block += block_bytes) {
+                    const u32 x0 = bx * 4;
+                    const u32 w = out.width - x0 < 4 ? out.width - x0 : 4;
+                    u8* dst = row + (static_cast<usize>(x0) * px);
+                    if(w == 4 && h == 4) {
+                        decode_one<F>(block, out.type, dst, pitch);
+                        continue;
+                    }
+                    alignas(16) u8 decoded[16 * 16];  // 16 pixels of up to 16 bytes
+                    decode_one<F>(block, out.type, decoded, 4 * static_cast<usize>(px));
+                    for(u32 y = 0; y < h; ++y) { std::memcpy(dst + (static_cast<usize>(y) * pitch), decoded + (y * 4 * px), static_cast<usize>(w) * px); }
+                }
+            }
         }
     }
 
@@ -439,7 +527,8 @@ namespace slop {
         if(!decodes_to(format, type)) { return Status::UnsupportedPixelType; }
         if(block == nullptr) { return Status::InputTooSmall; }
         if(out16 == nullptr) { return Status::InvalidImage; }
-        decode_one(format, block, type, static_cast<u8*>(out16), 4 * static_cast<usize>(pixel_bytes(type)));
+        const usize pitch = 4 * static_cast<usize>(pixel_bytes(type));
+        with_format(format, [&]<Format F>() { decode_one<F>(block, type, static_cast<u8*>(out16), pitch); });
         return Status::Ok;
     }
 
@@ -450,29 +539,7 @@ namespace slop {
         if(out.pixels == nullptr || out.width == 0 || out.height == 0 || pitch == 0) { return Status::InvalidImage; }
         if(!decodes_to(format, out.type)) { return Status::UnsupportedPixelType; }
         if(blocks.size() < compressed_size(format, out.width, out.height)) { return Status::InputTooSmall; }
-
-        const u32 block_bytes = format_info(format).block_bytes;
-        const u32 px = pixel_bytes(out.type);
-        const u32 columns = blocks_for(out.width);
-        const u32 rows = blocks_for(out.height);
-        const u8* block = blocks.data();
-        alignas(16) u8 decoded[16 * 16] = {};  // 16 pixels of up to 16 bytes
-        for(u32 by = 0; by < rows; ++by) {
-            const u32 y0 = by * 4;
-            const u32 h = out.height - y0 < 4 ? out.height - y0 : 4;
-            u8* row = static_cast<u8*>(out.pixels) + (static_cast<usize>(y0) * pitch);
-            for(u32 bx = 0; bx < columns; ++bx, block += block_bytes) {
-                const u32 x0 = bx * 4;
-                const u32 w = out.width - x0 < 4 ? out.width - x0 : 4;
-                u8* dst = row + (static_cast<usize>(x0) * px);
-                if(w == 4 && h == 4) {
-                    decode_one(format, block, out.type, dst, pitch);  // a whole block: straight to the image
-                    continue;
-                }
-                decode_one(format, block, out.type, decoded, 4 * static_cast<usize>(px));
-                for(u32 y = 0; y < h; ++y) { std::memcpy(dst + (static_cast<usize>(y) * pitch), decoded + (y * 4 * px), static_cast<usize>(w) * px); }
-            }
-        }
+        with_format(format, [&]<Format F>() { decode_image<F>(blocks.data(), out, pitch); });
         return Status::Ok;
     }
 }

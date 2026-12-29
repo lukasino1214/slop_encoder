@@ -277,15 +277,17 @@ on a Ryzen 9 7950X:
 
 | Format | slop Mpix/s | bcdec Mpix/s | slop / bcdec |
 |---|---:|---:|---:|
-| BC1 | 1,215 | 2,062 | 0.59× |
-| BC2 | 1,172 | 1,311 | 0.89× |
-| BC3 | 820 | 1,179 | 0.70× |
-| BC4 | 1,224 | 1,939 | 0.63× |
-| BC5 | 779 | 1,282 | 0.61× |
+| BC1 | 1,979 | 2,053 | 0.96× |
+| BC2 | 1,693 | 1,313 | 1.29× |
+| BC3 | 1,560 | 1,186 | 1.31× |
+| BC4 | 2,698 | 1,937 | 1.39× |
+| BC5 | 1,597 | 1,283 | 1.24× |
 | BC6H | 117 | 169 | 0.69× |
-| BC7 | 259 | 354 | 0.73× |
+| BC7 | 268 | 356 | 0.75× |
 
-bcdec is faster for now; SIMD decoding kernels are next.
+- BC1–BC5 write each pixel straight from the block's palettes into the image, with one loop per format.
+- BC6H and BC7 are slower than bcdec because of how they read their bits: a generic reader, and a branch per pixel for
+  anchors and weights. SIMD decoding kernels are next.
 
 ## Test images
 

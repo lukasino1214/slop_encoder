@@ -419,8 +419,8 @@ CPU encoder's order, so it gives the bytes of `slop::encode`. Its working memory
 
 ## The decoder
 
-`slop::decode` (`src/decode.cpp`) is scalar for now. Each format has a block function in `src/decode.hpp`, which the
-SIMD kernels and the tests can reuse.
+`slop::decode` (`src/decode.cpp`) is scalar for now. BC1–BC5 build the block's palettes (colour, alpha, channels as
+RGBA words) and write each pixel straight into the image. BC6H and BC7 have block functions in `src/decode.hpp`.
 
 - Arithmetic: bcdec's exact integer formulas, so the output is bcdec's byte for byte. BC1–BC3 colour expands 565 with
   `(q*527+23)>>6` / `(q*259+33)>>6`, and the thirds and halves are bcdec's multiply-shift forms. BC4, BC5 and BC3
@@ -435,6 +435,9 @@ SIMD kernels and the tests can reuse.
 - The decoder shares only constant tables with the encoder kernels. Its helpers are its own, in an anonymous namespace:
   `tests/check_kernel_objects.cmake` forbids inline functions shared between the kernels' objects (each built for its
   own instruction set) and baseline code.
-- `decode` writes whole interior blocks straight into the image and stages only the edge blocks.
+- `decode` picks the format once per image, so each format has its own loop with the block code inlined. Whole blocks
+  go straight into the image; only the edge blocks go through a 4×4 buffer.
+- Clang turns the lookups of two palettes (BC2, BC3, BC5) into gathers from the stack, slower than plain loads, so
+  that loop is kept from vectorising and unrolling.
 - `tests/decode_tests.cpp` checks it against bcdec on a million random blocks per format, with every BC6H mode code,
   every BC7 mode and the edge cases forced. slopbench's selftest checks it on the round-trip blocks.
