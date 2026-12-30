@@ -4,6 +4,136 @@ Speed and quality of slop_encoder against other encoders, measured with `slopben
 `slop` rows are the CPU encoder, `slop_cuda` rows the CUDA encoder (`slop::gpu::Encoder`); their presets are the quality
 levels. How each level works is in [internals.md](internals.md).
 
+## CPU: Megascans 1K corpus
+
+The BC1, BC3, BC4 and BC5 tables, and the second BC7 table, are from texbench (the sibling `benchmark_texture`
+checkout), not slopbench: 240 Megascans textures at 1024×1024 (59 albedo, 60 normal maps, 60 ORM, 60 masks, 1 albedo
+with alpha), against every CPU encoder texbench builds. `texbench run --cpus 0,2,4,6,8,10,12,14,16,18`: 10
+single-threaded workers, one per physical core, on a Ryzen 9 7950X; Clang 23.1.0, `-march=native`; every encode timed
+for at least 1 s and 5 runs, the median kept. Mpix/s is the geometric mean over the images, PSNR the mean of the
+images' PSNR (of the colours only, uniform metric unless marked).
+
+The other encoders are from texbench's run of 28 December 2026. slop 0.8.0 (6fb2877) was rerun on 30 December on the
+same cores: its bytes are those of 0.7.0 on every one of the 3,000 results, and texbench's `baseline` encoder, run again
+with it, was 1–3% faster than on the 28th, so slop's speeds may read up to that much high against the others.
+
+The mask set is the green channel (roughness) of each ORM map, as the 1K exports have no height maps.
+
+## CPU: BC1
+
+On the 59 albedo, 60 normal and 60 ORM textures, PSNR (dB) at Mpix/s:
+
+| Encoder | albedo | normal | orm |
+|---|---|---|---|
+| slop Realtime | 39.35 at 418 | 30.96 at 418 | 38.21 at 427 |
+| slop Fast | 39.60 at 246 | 31.02 at 247 | 38.32 at 253 |
+| slop Balanced | 39.87 at 46.2 | 31.11 at 48.0 | 38.51 at 47.4 |
+| slop High | 40.04 at 12.7 | 31.15 at 10.8 | 38.60 at 11.9 |
+| slop Production | 40.06 at 4.98 | 31.15 at 3.81 | 38.61 at 4.36 |
+| etcpak default | 36.24 at 5,135 | 26.57 at 5,090 | 34.42 at 5,066 |
+| ispc_tc default | 39.04 at 907 | 30.82 at 906 | 37.99 at 905 |
+| rgbcx l0 | 39.17 at 129 | 30.48 at 125 | 37.59 at 124 |
+| stb_dxt highqual | 39.23 at 101 | 30.88 at 98.5 | 38.11 at 102 |
+| basisu higher | 39.27 at 63.5 | 30.91 at 64.7 | 38.15 at 62.3 |
+| rgbcx l5 | 39.35 at 51.7 | 30.95 at 47.8 | 38.22 at 52.3 |
+| cvtt default | 39.43 at 36.3 | 30.95 at 36.5 | 38.18 at 36.6 |
+| nvtt3 fastest | 39.25 at 34.7 | 30.50 at 34.4 | 37.65 at 35.3 |
+| zap rdo0 | 39.78 at 15.2 | 31.08 at 15.2 | 38.48 at 17.8 |
+| rgbcx l10 | 39.71 at 6.02 | 31.08 at 5.84 | 38.48 at 6.01 |
+| squish cluster | 39.95 at 2.77 | 31.11 at 2.18 | 38.55 at 2.47 |
+| nvtt3 production | 39.95 at 1.74 | 31.14 at 1.49 | 38.55 at 1.61 |
+
+- Production has the best PSNR in all three sets. Only etcpak and ispc_tc are faster than Realtime; Realtime is 0.31,
+  0.13 and 0.22 dB above ispc_tc (albedo, normal, orm) at 0.46–0.47× its speed.
+- Fast scores above rgbcx l5 everywhere, at 4.8–5.2× its speed.
+- Balanced scores above zap rdo0 everywhere (by 0.03–0.09 dB), at 2.7–3.2× its speed.
+- High scores above squish cluster and nvtt3 production everywhere, at 4.6–5.0× and 7.3–7.4× their speed.
+  Production adds 0.02 dB at most over High, at 0.35–0.39× its speed.
+- Perceptual (+p, PSNR-Y) on albedo: Realtime has 41.93 dB at 350 Mpix/s, above nvtt3 production's 41.86 at 1.58.
+  Balanced has 42.26 at 41.7, level with the best of the others (squish iterative, 42.25 at 1.98), and Production 42.39.
+
+## CPU: BC3
+
+On the corpus's one albedo texture with alpha (1024×1024), PSNR of the colours, and of the alpha:
+
+| Encoder | Mpix/s | PSNR | PSNR-Y | SSIM | PSNR of alpha |
+|---|---|---|---|---|---|
+| slop Realtime | 381 | 41.00 | 43.26 | 0.9844 | 65.58 |
+| slop Fast | 236 | 41.31 | 43.44 | 0.9845 | 68.77 |
+| slop Balanced | 47.6 | 41.61 | 43.58 | 0.9845 | 74.13 |
+| slop High | 12.7 | 41.86 | 43.70 | 0.9846 | 74.17 |
+| slop Production | 5.42 | 41.88 | 43.70 | 0.9845 | 74.22 |
+| etcpak default | 2,799 | 38.11 | 41.06 | 0.9795 | 56.48 |
+| ispc_tc default | 751 | 40.30 | 42.78 | 0.9828 | 57.44 |
+| rgbcx l5 | 94.7 | 40.96 | 43.15 | 0.9837 | 57.45 |
+| zap rdo0 | 13.8 | 41.55 | 43.45 | 0.9841 | 58.53 |
+| cvtt default | 9.86 | 40.81 | 43.10 | 0.9831 | 72.69 |
+| rgbcx l10 | 8.47 | 41.55 | 43.47 | 0.9842 | 59.75 |
+| squish cluster | 3.01 | 41.72 | 43.56 | 0.9842 | 65.50 |
+| nvtt3 normal | 2.30 | 41.74 | 43.58 | 0.9843 | 70.08 |
+| nvtt3 production | 1.78 | 41.77 | 43.61 | 0.9844 | 70.08 |
+| cvtt best | 0.56 | 41.64 | 43.51 | 0.9841 | 72.69 |
+
+- One image only: these numbers show where slop stands, not by how much.
+- High and Production have the best colours (0.09 and 0.11 dB above nvtt3 production) and the best alpha. From
+  Balanced up, slop's alpha is above every other encoder's (1.4 dB above cvtt's).
+- Realtime is 0.70 dB above ispc_tc in the colours, and 8.1 dB in alpha, at half its speed.
+- BC2 has no rival here either: texbench does not run it.
+
+## CPU: BC4 and BC5
+
+On the 60 masks (ORM roughness) for BC4 and the 60 normal maps for BC5:
+
+| BC4 | Mpix/s | PSNR | SSIM |
+|---|---|---|---|
+| slop Realtime | 1,996 | 49.52 | 0.9967 |
+| slop Fast | 862 | 50.19 | 0.9971 |
+| slop Balanced | 108 | 50.68 | 0.9974 |
+| slop High | 36.9 | 50.69 | 0.9974 |
+| slop Production | 20.3 | 50.70 | 0.9974 |
+| etcpak default | 2,961 | 44.52 | 0.9931 |
+| ispc_tc default | 1,551 | 48.96 | 0.9961 |
+| rgbcx fast | 449 | 48.43 | 0.9959 |
+| stb_dxt default | 364 | 48.50 | 0.9959 |
+| zap rdo0 | 136 | 50.04 | 0.9971 |
+| squish default | 98.9 | 48.64 | 0.9959 |
+| nvtt3 fastest | 28.0 | 49.89 | 0.9969 |
+| cvtt default | 20.0 | 50.16 | 0.9970 |
+| cmp default | 16.1 | 50.20 | 0.9971 |
+| rgbcx hq | 5.47 | 48.70 | 0.9961 |
+| nvtt3 production | 0.94 | 50.61 | 0.9974 |
+
+| BC5 | Mpix/s | PSNR | SSIM | angle error |
+|---|---|---|---|---|
+| slop Realtime | 1,026 | 41.68 | 0.9950 | 1.09° |
+| slop Fast | 368 | 42.39 | 0.9957 | 1.00° |
+| slop Balanced | 17.3 | 43.08 | 0.9962 | 0.92° |
+| slop High | 6.05 | 43.12 | 0.9962 | 0.92° |
+| slop Production | 3.16 | 43.13 | 0.9962 | 0.92° |
+| etcpak default | 1,497 | 38.74 | 0.9917 | 1.52° |
+| ispc_tc default | 843 | 41.04 | 0.9943 | 1.13° |
+| rgbcx fast | 230 | 40.97 | 0.9942 | 1.16° |
+| stb_dxt default | 202 | 40.97 | 0.9942 | 1.15° |
+| zap rdo0 | 69.5 | 41.81 | 0.9954 | 1.04° |
+| squish default | 50.9 | 41.09 | 0.9942 | 1.14° |
+| nvtt3 fastest | 14.3 | 42.27 | 0.9954 | 1.02° |
+| cvtt default | 8.53 | 42.63 | 0.9957 | 0.97° |
+| cmp default | 4.69 | 42.63 | 0.9957 | 0.98° |
+| rgbcx hq | 2.11 | 41.77 | 0.9949 | 1.09° |
+| nvtt3 production | 0.09 | 43.01 | 0.9962 | 0.93° |
+
+- Production has the best PSNR in both. Only etcpak is faster than Realtime, and it is 5.0 dB (BC4) and 2.9 dB (BC5)
+  below it.
+- Realtime is 0.55 dB (BC4) and 0.64 dB (BC5) above ispc_tc, at 1.3× and 1.2× its speed.
+- Fast is 0.16 and 0.59 dB above zap rdo0, at 6.4× and 5.3× its speed. BC5 Fast is also 0.13 dB above nvtt3 fastest
+  at 26× its speed.
+- Balanced is 0.08 dB above nvtt3 production in both, at 114× (BC4) and 194× (BC5) its speed, and BC5 Balanced 0.45 dB
+  above cvtt default and cmp default, at 2.0× and 3.7× their speed.
+- High and Production add 0.05 dB at most over Balanced, at about a third and a fifth of its speed.
+- BC4's speed depends on the image: per image, Production runs from 2.8 to 667 Mpix/s, slowest on detailed blocks
+  (38.3 dB) and fastest on near-flat ones (74.4 dB). It does not depend on the size: a 1024² crop of a 4K mask runs at
+  about the speed of the whole image, while a 4K mask scaled down to 1K, more detailed per block, runs slower.
+
 ## CPU: BC6H
 
 On the 9 HDR images (`slopbench run -j 0`: one pinned thread per physical core, Ryzen 9 7950X), with texbench's results
@@ -83,6 +213,40 @@ The other categories, PSNR (dB) at Mpix/s:
   Realtime trails bc7f partial there, almost all of it on `lines_1px` (35.5 against 43.7 dB). The category means are
   not comparable: `summarize.py` leaves lossless images out, and Balanced and up (and bc7e basic) code 7 of the 18
   losslessly, Realtime and Fast 5.
+
+On the Megascans 1K corpus (texbench, see [above](#cpu-megascans-1k-corpus)), PSNR (dB) at Mpix/s:
+
+| Encoder | albedo | normal | orm |
+|---|---|---|---|
+| slop Realtime | 47.70 at 71.8 | 37.47 at 48.5 | 46.43 at 66.5 |
+| slop Fast | 48.20 at 25.5 | 38.42 at 19.6 | 46.85 at 24.8 |
+| slop Balanced | 48.49 at 9.37 | 38.64 at 8.85 | 47.36 at 9.70 |
+| slop High | 48.61 at 3.37 | 38.96 at 3.24 | 47.74 at 3.47 |
+| slop Production | 48.66 at 1.62 | 38.99 at 1.68 | 47.79 at 1.81 |
+| basisu bc7f fast | 45.66 at 136 | 34.13 at 71.7 | 42.28 at 105 |
+| bc7e ultrafast | 46.09 at 91.2 | 32.12 at 92.1 | 41.71 at 95.4 |
+| basisu bc7f partial | 46.80 at 51.8 | 37.48 at 21.8 | 45.98 at 34.4 |
+| bc7e veryfast | 47.98 at 11.2 | 36.58 at 10.4 | 44.91 at 11.1 |
+| ispc_tc fast | 48.10 at 4.73 | 36.77 at 4.64 | 45.48 at 4.69 |
+| bc7e slow | 48.31 at 4.09 | 38.29 at 3.85 | 47.03 at 4.01 |
+| bc7e basic | 48.30 at 2.92 | 38.29 at 2.87 | 47.44 at 2.99 |
+| ispc_tc slow | 48.27 at 0.50 | 38.79 at 0.50 | 47.44 at 0.50 |
+| cvtt best | 48.64 at 0.044 | 38.96 at 0.044 | 47.68 at 0.044 |
+| cmp q1.0 | 48.49 at 0.038 | 38.93 at 0.040 | 47.59 at 0.042 |
+| nvtt3 production | 48.58 at 0.004 | 39.11 at 0.004 | 47.91 at 0.005 |
+
+- Production has the best PSNR on albedo. nvtt3 production is ahead on normal and orm, by 0.12 dB, but Production is
+  about 420× and 380× as fast (nvtt3 takes about 4 minutes per texture). Production scores above cvtt best everywhere, at 37–41× its speed.
+- The encoders faster than Realtime (basisu bc7f fast, bc7e ultrafast, ispc_tc ultrafast, and bc7f default on albedo)
+  are 1.1–5.4 dB below it. Realtime is 0.91 and 0.46 dB
+  above basisu bc7f partial on albedo and orm at 1.4× and 1.9× its speed, and level with it on normal maps at 2.2×.
+- Fast scores above bc7e veryfast everywhere (normal and orm: 1.8 and 1.9 dB above), at 1.9–2.3× its speed.
+- Balanced scores above bc7e slow everywhere, at 2.3–2.4× its speed. On orm bc7e basic and ispc_tc slow are 0.08 dB
+  above it, and on normal ispc_tc slow 0.15 dB. High is behind only nvtt3 production and cvtt best (by 0.04 dB on
+  albedo and normal).
+- Perceptual (+p, PSNR-Y) on albedo: Realtime is 0.16 dB above bc7e veryfast at 4.0× its speed. bc7e slow is 0.05 dB
+  above Balanced (which is 1.35× as fast) and level with High at 2.0× its speed. cvtt best leads, 0.28 dB above
+  Production, at 0.04 Mpix/s.
 
 ## GPU: BC1
 
